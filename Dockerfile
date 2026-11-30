@@ -23,6 +23,7 @@ ARG INSTALL_CLAUDE=true
 ARG INSTALL_CODEX=true
 ARG INSTALL_OPENCODE=true
 ARG INSTALL_PI=true
+ARG INSTALL_ZCODE=true
 ARG INSTALL_MULTICA=true
 ARG INSTALL_CDP_MCP=true
 
@@ -44,6 +45,10 @@ RUN if [ "$INSTALL_CLAUDE" = "true" ]; then npm install -g --prefix /opt/agents 
 RUN if [ "$INSTALL_CODEX" = "true" ]; then npm install -g --prefix /opt/agents --no-fund --no-audit @openai/codex; fi
 RUN if [ "$INSTALL_OPENCODE" = "true" ]; then npm install -g --prefix /opt/agents --no-fund --no-audit @opencode/cli; fi
 RUN if [ "$INSTALL_PI" = "true" ]; then npm install -g --prefix /opt/agents --no-fund --no-audit --ignore-scripts @earendil-works/pi-coding-agent; fi
+
+# ZCode（zcode-agent）：内含 zai-org/ZCode 源码构建的 headless 引擎，
+# 引擎要求 Node >= 22.13（镜像 node:24 满足）；仅支持 Linux/macOS
+RUN if [ "$INSTALL_ZCODE" = "true" ]; then npm install -g --prefix /opt/agents --no-fund --no-audit zcode-agent; fi
 
 # Chrome DevTools MCP：连接外部 Chrome CDP，供各 agent 统一使用
 # 装到镜像自带的 /usr/local，避免老 agent_npm 卷里没有它；后台更新时会装进持久卷并优先使用

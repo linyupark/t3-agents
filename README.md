@@ -113,6 +113,7 @@ environment:
 | Codex | `~/.codex/config.toml` + `~/.codex/agenthub-models.json` | 自定义 provider，`wire_api = "responses"`，`model_catalog_json` 提供选择器里的自定义模型 |
 | OpenCode | `~/.config/opencode/opencode.json` | `providers.agenthub`（含 `models[].variants`）+ `model` / `small_model` |
 | Pi | `~/.pi/agent/models.json` + `settings.json` | `agenthub` provider + 默认模型 |
+| ZCode | `~/.zcode-agent/credentials.json` | 仅写入所选配置的 API Key（见下方 ZCode 说明） |
 
 注意：
 
@@ -134,6 +135,17 @@ environment:
 - **Claude 的额外模型写进 T3 自己的设置**：`$T3CODE_HOME/userdata/settings.json` 的 `providerInstances.claudeAgent.config.customModels`（默认 `~/.t3/userdata/settings.json`）。T3 的 Claude 选择器只认这里，`ANTHROPIC_MODEL` 只决定主模型；该字段由后台整体管理；T3 会在下次 provider 状态刷新时读取，保存模型配置时后台也会重启 T3；
 - **Codex 的自定义模型会出现在 T3 选择器里**：后台写入 `~/.codex/agenthub-models.json` 并设置 `model_catalog_json`，条目由 `codex debug models --bundled` 生成（目录需要完整的 instructions，手写容易缺字段）；
 - 删除某个 agent 的分配后，后台会移除自己写入的 provider 配置。
+
+#### ZCode（zcode-agent）的特殊性
+
+容器里的 ZCode 不是官方 ZCode 桌面版，而是 npm 包 [`zcode-agent`](https://www.npmjs.com/package/zcode-agent)：它内含从 [zai-org/ZCode](https://github.com/zai-org/ZCode)（Apache-2.0）源码构建的 headless 引擎，`zcode-agent acp` 暴露标准 ACP 接口。要点：
+
+- **模型固定为 Z.ai 官方端点的 GLM 系列**（GLM-5.4 / GLM-5.3 / GLM-5.3-Flash）：引擎每次运行会把 `~/.zcode` 复制进隔离 HOME 并把 provider 规则裁剪到只剩 `zai-api`，第三方网关的 baseUrl / 模型列表对它不生效。给 ZCode 分配配置时只取该配置的 **API Key**，写入 `~/.zcode-agent/credentials.json`（等价 `zcode-agent login`）；key 必须是能在 Z.ai 端点使用的 Z.ai / BigModel key。
+- **在 T3 里接入**：Settings → Providers → Show more → **Local ACP command**，可执行文件填 `zcode-agent-acp`（T3 的 provider 表单只需要可执行名；`zcode-agent-acp` 等价 `zcode-agent acp`），显示名随意（如 ZCode）。T3 内置驱动不含 ZCode，ACP 是唯一接入路径；T3 的 ACP Registry 里也没有 ZCode 条目。
+- 运行配置 / MCP / 技能与官方 ZCode 同构：MCP 在 `~/.zcode/cli/config.json` 的 `mcp.servers`（后台的 CDP 卡片会写入）；`zcode-agent run/task` 默认继承这里的 MCP。ACP 会话的 MCP 由 T3 通过协议传入。
+- 技能目录是 `~/.zcode/skills`（ZCode 专有）加共享技能的符号链接（entrypoint 启动时链接，快照会跟随链接复制目标内容）。
+- 引擎要求 Node ≥ 22.13（镜像 node:24 满足），不支持 Windows；容器是 Linux，没有影响。
+- `zcode-agent` 未经 Z.ai 官方维护；升级通过后台 agent 列表的更新按钮（npm 装进 `/opt/agents` 持久卷）。
 
 ### 5. Multica
 
@@ -178,9 +190,11 @@ sudo find "${WORKSPACE_DIR:-./workspace}/.tmp" -type f -mtime +7 -delete
 | Codex 专有 | `CONFIG_DIR/codex/skills/<name>/SKILL.md` | `/root/.codex/skills` | Codex |
 | OpenCode 专有 | `CONFIG_DIR/opencode/skills/<name>/SKILL.md` | `/root/.config/opencode/skills` | OpenCode |
 | Pi 专有 | `CONFIG_DIR/pi/agent/skills/<name>/SKILL.md` | `/root/.pi/agent/skills` | Pi |
+| ZCode 专有 | `CONFIG_DIR/zcode/skills/<name>/SKILL.md` | `/root/.zcode-local-skills` → 符号链接进 `/root/.zcode/skills` | ZCode |
 
 - Codex / OpenCode / Pi 原生同时读取 `~/.agents/skills` 和自己的用户技能目录，所以共享 + 专有直接生效；
 - Claude 只读 `~/.claude/skills`，`entrypoint.sh` 会把 `CONFIG_DIR/claude/skills` 和共享目录用**符号链接**合并到 `/root/.claude/skills`（tmpfs 视图，Claude 官方支持技能目录内的符号链接）。同名时 Claude 专有版本优先；
+- ZCode（zcode-agent）的技能目录是 `~/.zcode/skills`（tmpfs 视图），`entrypoint.sh` 把专有技能和共享技能用符号链接合并（同名时专有优先）；它的隔离运行会跟随链接复制技能内容；
 - 新增/删除技能后，符号链接会在 30 秒内同步，但 agent 要**新开会话**才会重新扫描技能；
 - 不要把专有技能放进共享目录，也不要把共享技能复制进专有目录。
 
@@ -207,6 +221,7 @@ description: Extract text and tables from PDF files. Use when reading, convertin
 | Codex | `~/.codex/config.toml` | `[mcp_servers.agenthub-cdp]` |
 | OpenCode | `~/.config/opencode/opencode.json` | `mcp.servers.agenthub-cdp` |
 | Pi | `~/.pi/agent/mcp.json` | `mcpServers.agenthub-cdp` |
+| ZCode | `~/.zcode/cli/config.json` | `mcp.servers.agenthub-cdp` |
 
 统一使用的命令等价于：
 
@@ -268,6 +283,8 @@ T3 自己的预览浏览器：
 │   ├── codex/skills/      # Codex 专有技能
 │   ├── opencode/skills/   # OpenCode 专有技能
 │   ├── pi/agent/skills/   # Pi 专有技能
+│   ├── zcode/             # ZCode 运行配置 + 专有技能
+│   ├── zcode-agent/       # zcode-agent 凭据 / 会话 / 缓存
 │   ├── git/
 │   │   └── gitconfig      # git 全局配置（GIT_CONFIG_GLOBAL）
 │   ├── cache/             # ~/.cache

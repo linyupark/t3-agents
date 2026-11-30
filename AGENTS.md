@@ -4,7 +4,7 @@
 
 ## 项目是什么
 
-T3 Code Agent Hub：在单个 Docker 容器里运行 T3 Code 控制面、多个 agent CLI（Claude Code / Codex / OpenCode / Pi）和可选的 Multica runtime，并附带一个无构建步骤的 Hono 管理后台。
+T3 Code Agent Hub：在单个 Docker 容器里运行 T3 Code 控制面、多个 agent CLI（Claude Code / Codex / OpenCode / Pi / ZCode）和可选的 Multica runtime，并附带一个无构建步骤的 Hono 管理后台。
 
 - 仓库：<https://github.com/linyupark/t3-agents>
 - 基础镜像：`node:24-bookworm-slim`
@@ -38,6 +38,8 @@ T3 Code Agent Hub：在单个 Docker 容器里运行 T3 Code 控制面、多个 
 - `CONFIG_DIR/admin/settings.json`：后台设置（含 Multica token、模型 key），权限 0600
 - `CONFIG_DIR/admin/admin-token`：未设置 `ADMIN_TOKEN` 时自动生成的密码
 - `CONFIG_DIR/claude/.claude.json`：Claude 全局状态（`CLAUDE_CONFIG_DIR=/root/.claude`）
+- `CONFIG_DIR/zcode/cli/config.json`：ZCode 运行配置（MCP 等），zcode-agent 会读取
+- `CONFIG_DIR/zcode-agent/`：zcode-agent 凭据（`credentials.json`，0600）、会话与缓存
 - `CONFIG_DIR/git/gitconfig`：git 全局配置（`GIT_CONFIG_GLOBAL`）
 - `CONFIG_DIR/logs/{t3,multica,admin}.log`
 - `WORKSPACE_DIR/`：agent 工作区，`/workspace` 挂载点
@@ -82,6 +84,7 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
   - Codex：`~/.codex/config.toml` 的 `[mcp_servers.agenthub-cdp]`
   - OpenCode：`~/.config/opencode/opencode.json` 的 `mcp.servers.agenthub-cdp`
   - Pi：`~/.pi/agent/mcp.json` 的 `mcpServers.agenthub-cdp`
+  - ZCode：`~/.zcode/cli/config.json` 的 `mcp.servers.agenthub-cdp`（zcode-agent run/task 默认继承这里的 MCP；ACP 会话的 MCP 由 T3 经协议传入）
 - 清理时只删 `agenthub-cdp`，绝不能动用户已有的其他 MCP 条目。
 - `chrome-devtools-mcp` 镜像内装在 `/usr/local`；后台更新会装进持久卷 `/opt/agents`，并优先使用卷里的版本。
 - **T3 自带预览浏览器不能接外部 CDP**：它固定启动自己下载的 headless Chrome，用 `--remote-debugging-pipe` 控制。T3 内 agent 用 `preview_*` 工具；外部 CDP 是另一套给 agent 用的工具。
@@ -96,6 +99,7 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
 - 自定义模型 ID 不在 Claude Code 内置清单里时，用 `CLAUDE_CODE_MAX_CONTEXT_TOKENS` 声明窗口（配置里的“上下文窗口”字段）；否则 Claude 会按 1M 猜测。
 - Codex 只支持 OpenAI Responses（`wire_api = "responses"`）。
 - OpenCode / Pi 两种协议都支持。
+- **ZCode（zcode-agent）的模型固定为 Z.ai 官方端点的 GLM 系列**：引擎每次运行把 `~/.zcode` 复制进隔离 HOME 并把 provider 规则裁剪到只剩 `zai-api`（见其 DESIGN §6.2），第三方 baseUrl / 模型列表不生效。分配配置时只写 `~/.zcode-agent/credentials.json`（`{"apiKey": ...}`，等价 `zcode-agent login`，与已有字段共存，`__agentHub.zcodeProfile` 标记 hub 管理），并打警告说明 baseUrl/模型列表不生效；取消分配时只删 hub 写入的 `apiKey` 和标记。T3 通过 Local ACP command（`zcode-agent-acp`）接入，不要尝试写 T3 设置自动注册。
 - **默认模型、快速模型和额外模型都要写进模型列表**：配置里的 `models[]` 是完整列表（`normalizeModels` 会把 `defaultModel` / `fastModel` 自动补进去）。OpenCode 用 `providers.agenthub.models` + 顶层 `model` / `small_model`，Pi 用 `models[]`，Codex 用 `model_catalog_json`。只写 `defaultModel` 会让快速模型和额外模型在 T3 里根本不出现。
 - **视觉能力按模型声明**：勾选“视觉”时写 OpenCode `capabilities.input = ["text","image"]`、Pi `input = ["text","image"]`、Codex `input_modalities = ["text","image"]`。不勾选就不写，按纯文本处理；不要假设 agent 会自己探测网关模型的图片能力。Claude Code 没有对应配置项。
 - **思考等级按模型声明**：每个模型条目可以填写 `efforts[]`（后台 UI 里是逗号分隔的“思考等级”），不同模型可以完全不同。勾选“推理”但没有填等级时，各 agent 使用自己的默认能力；填写后按 agent 白名单过滤，未识别的等级会忽略并给出警告。
@@ -156,9 +160,11 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
 | Codex 专有 | `CONFIG_DIR/codex/skills` | `/root/.codex/skills` | Codex |
 | OpenCode 专有 | `CONFIG_DIR/opencode/skills` | `/root/.config/opencode/skills` | OpenCode |
 | Pi 专有 | `CONFIG_DIR/pi/agent/skills` | `/root/.pi/agent/skills` | Pi |
+| ZCode 专有 | `CONFIG_DIR/zcode/skills` | `/root/.zcode-local-skills` → 符号链接进 `/root/.zcode/skills`（tmpfs） | ZCode |
 
 - Codex / OpenCode / Pi 原生同时读取 `~/.agents/skills` 和自己的用户技能目录，不需要额外同步。
 - Claude 只认 `~/.claude/skills`，所以 compose 把该路径挂成 **tmpfs**，`entrypoint.sh` 里的 `sync_claude_skills()` 把专有技能（优先）和共享技能用符号链接放进去；Claude 官方支持技能目录中的符号链接。
+- ZCode（zcode-agent）读 `~/.zcode/skills`（同样 tmpfs），`entrypoint.sh` 的 `sync_zcode_skills()` 把专有技能（优先）和共享技能用符号链接并入。它的隔离运行会**跟随链接复制**技能内容，链接是安全的。
 - 不要用文件级/嵌套 bind mount 把共享目录直接挂到 `/root/.claude/skills`：那会遮住 `CONFIG_DIR/claude/skills`，并且无法同时表达两层。也不要再让 `init.sh` 把专有技能复制进共享目录。
 - `sync_claude_skills()` 每 30 秒跑一次，新增/删除会同步；但 agent 只在进程/会话启动时扫描技能，必须新开会话（Pi 可 `/reload`）才能看到。
 
@@ -256,7 +262,7 @@ docker logs -f t3code
 - 不要在新增挂载或 `init.sh` 里硬编码 `./config`、`./workspace`；用 `.env` 的 `CONFIG_DIR` / `WORKSPACE_DIR`。
 - 不要在 `network_mode: host` 下加 `ports:`，也不要把 `T3_PORT` / `ADMIN_PORT` 描述成端口映射。
 - 不要把 T3 预览浏览器改成外部 CDP：上游没有这个能力，改了也不会生效。
-- 不要把 `WORKSPACE_DIR/.agents/skills` 直接 bind mount 到 `/root/.claude/skills`：会遮住 `CONFIG_DIR/claude/skills`，破坏共享/专有分层；Claude 的视图靠 `entrypoint.sh` 的符号链接合并。
+- 不要把 `WORKSPACE_DIR/.agents/skills` 直接 bind mount 到 `/root/.claude/skills` 或 `/root/.zcode/skills`：会遮住各自专有技能目录，破坏共享/专有分层；两个 agent 的视图都靠 `entrypoint.sh` 的符号链接合并。
 - 不要在未重启 T3 的情况下声称 Codex key 已切换。
 - 不要在未确认 T3 provider 状态已刷新（或未重启 T3）的情况下声称 Claude 的额外模型已出现在选择器里。
 - 不要改完代码只更新 README / AGENTS.md 中的一处；模型、端口、挂载、镜像依赖的改动要同时更新本文件、`README.md` 和 `CHANGELOG.md`。

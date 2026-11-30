@@ -18,6 +18,16 @@ export const AGENTS = [
     npmArgs: ['--ignore-scripts'],
   },
   {
+    // zcode-agent 内含从 zai-org/ZCode 源码构建的 headless 引擎，
+    // 通过 `zcode-agent acp` 暴露标准 ACP 接口（T3 以 Local ACP command 接入）。
+    // 模型固定为 Z.ai 的 GLM 系列，API Key 写 ~/.zcode-agent/credentials.json。
+    key: 'zcode',
+    name: 'ZCode (zcode-agent)',
+    pkg: 'zcode-agent',
+    bin: 'zcode-agent',
+    npm: true,
+  },
+  {
     key: 'cdp',
     name: 'Chrome DevTools MCP',
     pkg: 'chrome-devtools-mcp',

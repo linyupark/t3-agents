@@ -6,6 +6,7 @@ echo "=== T3 Code Agent Hub 启动 ==="
 
 mkdir -p \
   /root/.codex /root/.claude /root/.config/opencode /root/.pi/agent \
+  /root/.zcode/cli /root/.zcode-agent \
   /root/.gemini /root/.t3 /root/.multica /root/.agent-hub \
   /root/.local/bin /var/log/agent-hub \
   /root/.agents /workspace/.agents/skills \
@@ -55,6 +56,32 @@ sync_claude_skills() {
 sync_claude_skills
 # 运行期间新增/删除技能时，30 秒内同步到 Claude 的视图；新会话启动时会重新扫描。
 ( while sleep 30; do sync_claude_skills; done ) &
+
+# ZCode（zcode-agent）：它的技能目录是 ~/.zcode/skills，隔离运行会跟随符号链接
+# 复制技能内容。compose 把该路径挂成 tmpfs，这里把 ZCode 专有技能
+# （/root/.zcode-local-skills）和共享技能（/root/.agents/skills）用符号链接合并；
+# 专有技能先处理，同名时专有版本优先。
+sync_zcode_skills() {
+  mkdir -p /root/.zcode/skills
+  local source entry name
+  for source in /root/.zcode-local-skills /root/.agents/skills; do
+    [ -d "$source" ] || continue
+    for entry in "$source"/*; do
+      [ -d "$entry" ] || continue
+      name=${entry##*/}
+      [ -e "/root/.zcode/skills/$name" ] && continue
+      ln -s "$entry" "/root/.zcode/skills/$name" 2>/dev/null || true
+    done
+  done
+  # 源目录里已删除的技能：清掉悬空链接
+  for entry in /root/.zcode/skills/*; do
+    [ -L "$entry" ] || continue
+    [ -e "$entry" ] || rm -f "$entry"
+  done
+}
+sync_zcode_skills
+# 运行期间新增/删除技能时，30 秒内同步到 ZCode 的视图；新会话启动时会重新扫描。
+( while sleep 30; do sync_zcode_skills; done ) &
 
 # 已有配置目录的权限修正（.ssh 必须是 700）
 if [ -d /root/.ssh ]; then

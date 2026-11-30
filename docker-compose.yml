@@ -10,6 +10,7 @@ services:
         INSTALL_CODEX: "true"
         INSTALL_OPENCODE: "true"
         INSTALL_PI: "true"           # Pi coding agent
+        INSTALL_ZCODE: "true"        # ZCode（zcode-agent，GLM 引擎 + ACP）
         INSTALL_MULTICA: "true"      # Multica CLI + daemon
         INSTALL_CDP_MCP: "true"      # chrome-devtools-mcp（统一 CDP）
     # 镜像名与仓库 t3-agents 对齐；容器名 t3code 表示主服务
@@ -35,6 +36,10 @@ services:
       - ${CONFIG_DIR:-./config}/pi:/root/.pi
       - ${CONFIG_DIR:-./config}/gemini:/root/.gemini
       - ${CONFIG_DIR:-./config}/t3:/root/.t3
+      # ZCode：cli/config.json（MCP 等）与桌面端的 ~/.zcode 同构；
+      # zcode-agent 的凭据/会话/缓存根在 ~/.zcode-agent
+      - ${CONFIG_DIR:-./config}/zcode:/root/.zcode
+      - ${CONFIG_DIR:-./config}/zcode-agent:/root/.zcode-agent
 
       # Multica CLI 的登录态 / daemon 配置 / 日志
       - ${CONFIG_DIR:-./config}/multica:/root/.multica
@@ -63,6 +68,10 @@ services:
 
       # 全局共享 skills：所有 agent 都会读取 ~/.agents/skills
       - ${WORKSPACE_DIR:-./workspace}/.agents:/root/.agents
+      # ZCode 专有 skills：entrypoint 会用符号链接把它和共享技能合并到
+      # /root/.zcode/skills（tmpfs 视图）。zcode-agent 的隔离运行会跟随
+      # 链接复制技能内容。
+      - ${CONFIG_DIR:-./config}/zcode/skills:/root/.zcode-local-skills:ro
       # Claude 专有 skills：entrypoint 会用符号链接把它和共享技能合并到
       # /root/.claude/skills（tmpfs 视图）。Claude 官方支持技能目录里的符号链接。
       - ${CONFIG_DIR:-./config}/claude/skills:/root/.claude-local-skills:ro
@@ -100,11 +109,13 @@ services:
     # 子进程 supervisor 需要时间按进程组停止 t3/multica
     stop_grace_period: 20s
 
-    # Claude 的用户技能目录是容器内合并视图：entrypoint 把
-    # /root/.claude-local-skills（Claude 专有）和 /root/.agents/skills（共享）
-    # 用符号链接放进来。用 tmpfs 避免把链接写进宿主机 CONFIG_DIR/claude。
+    # Claude / ZCode 的用户技能目录是容器内合并视图：entrypoint 把
+    # /root/.claude-local-skills（Claude 专有）、/root/.zcode-local-skills（ZCode 专有）
+    # 和 /root/.agents/skills（共享）分别用符号链接放进 /root/.claude/skills、
+    # /root/.zcode/skills。用 tmpfs 避免把链接写进宿主机 CONFIG_DIR。
     tmpfs:
       - /root/.claude/skills:size=64m,mode=0755
+      - /root/.zcode/skills:size=64m,mode=0755
 
     # Docker 默认 /dev/shm 只有 64MB，Chrome 渲染大页面容易崩
     shm_size: ${SHM_SIZE:-1g}

@@ -51,10 +51,12 @@ echo "[i] 配置目录: $CONFIG_DIR"
 mkdir -p \
   "$CONFIG_DIR"/codex "$CONFIG_DIR"/claude "$CONFIG_DIR"/opencode \
   "$CONFIG_DIR"/pi "$CONFIG_DIR"/gemini "$CONFIG_DIR"/t3 \
+  "$CONFIG_DIR"/zcode "$CONFIG_DIR"/zcode-agent \
   "$CONFIG_DIR"/multica "$CONFIG_DIR"/admin "$CONFIG_DIR"/logs \
   "$CONFIG_DIR"/ssh "$CONFIG_DIR"/git "$CONFIG_DIR"/cache "$CONFIG_DIR"/npm \
   "$CONFIG_DIR"/claude/skills "$CONFIG_DIR"/codex/skills \
   "$CONFIG_DIR"/opencode/skills "$CONFIG_DIR"/pi/agent/skills \
+  "$CONFIG_DIR"/zcode/skills \
   "$WORKSPACE_DIR/.tmp/var-tmp" \
   "$WORKSPACE_DIR/.agents/skills" \
   "$WORKSPACE_DIR/.multica-workspaces"
@@ -107,6 +109,7 @@ chmod 700 "$CONFIG_DIR/admin" 2>/dev/null || true
 #   Codex 专有              CONFIG_DIR/codex/skills
 #   OpenCode 专有           CONFIG_DIR/opencode/skills
 #   Pi 专有                 CONFIG_DIR/pi/agent/skills
+#   ZCode                   CONFIG_DIR/zcode/skills（共享技能由 entrypoint 链接进来）
 # 各 agent 原生就支持“共享目录 + 自己的目录”，这里不再把专有技能合并进共享目录。
 
 # Git 全局配置

@@ -184,6 +184,11 @@ function piMcpFile() {
   return path.join(os.homedir(), '.pi', 'agent', 'mcp.json');
 }
 
+// zcode 的运行配置；zcode-agent run/task 默认继承这里的 mcp.servers。
+function zcodeConfigFile() {
+  return path.join(os.homedir(), '.zcode', 'cli', 'config.json');
+}
+
 function readJsonObject(file) {
   if (!fs.existsSync(file)) return {};
   const text = fs.readFileSync(file, 'utf8').trim();
@@ -298,8 +303,38 @@ function removePi(removed) {
   removed.push(displayPath(file));
 }
 
+function writeZcode(cdpUrl, bin, written) {
+  const file = zcodeConfigFile();
+  const doc = readJsonObject(file);
+  // mcp.servers 的每个 server 必须带 type；stdio 服务需要 enabled: true。
+  if (!doc.mcp || typeof doc.mcp !== 'object' || Array.isArray(doc.mcp)) doc.mcp = {};
+  if (!doc.mcp.servers || typeof doc.mcp.servers !== 'object' || Array.isArray(doc.mcp.servers)) {
+    doc.mcp.servers = {};
+  }
+  doc.mcp.servers[MCP_NAME] = {
+    type: 'stdio',
+    ...mcpEntry(bin, cdpUrl),
+    enabled: true,
+  };
+  writeJson(file, doc, 0o600);
+  written.push(displayPath(file));
+}
+
+function removeZcode(removed) {
+  const file = zcodeConfigFile();
+  if (!fs.existsSync(file)) return;
+  const doc = readJsonObject(file);
+  const servers = doc.mcp?.servers;
+  if (!servers || typeof servers !== 'object' || !(MCP_NAME in servers)) return;
+  delete servers[MCP_NAME];
+  if (!Object.keys(servers).length) delete doc.mcp.servers;
+  if (doc.mcp && typeof doc.mcp === 'object' && !Object.keys(doc.mcp).length) delete doc.mcp;
+  writeJson(file, doc, 0o600);
+  removed.push(displayPath(file));
+}
+
 export function configuredAgents() {
-  const result = { claude: false, codex: false, opencode: false, pi: false };
+  const result = { claude: false, codex: false, opencode: false, pi: false, zcode: false };
 
   try {
     result.claude = Boolean(readJsonObject(claudeStateFile()).mcpServers?.[MCP_NAME]);
@@ -325,6 +360,12 @@ export function configuredAgents() {
 
   try {
     result.pi = Boolean(readJsonObject(piMcpFile()).mcpServers?.[MCP_NAME]);
+  } catch {
+    // 配置损坏时按未配置处理
+  }
+
+  try {
+    result.zcode = Boolean(readJsonObject(zcodeConfigFile()).mcp?.servers?.[MCP_NAME]);
   } catch {
     // 配置损坏时按未配置处理
   }
@@ -372,6 +413,11 @@ export async function applyBrowserConfig(browser) {
     } catch (err) {
       warnings.push(`清理 Pi MCP 配置失败: ${err.message}`);
     }
+    try {
+      removeZcode(removed);
+    } catch (err) {
+      warnings.push(`清理 ZCode MCP 配置失败: ${err.message}`);
+    }
     return { enabled, cdpUrl, written, removed, warnings };
   }
 
@@ -394,6 +440,11 @@ export async function applyBrowserConfig(browser) {
     writePi(cdpUrl, bin, written);
   } catch (err) {
     warnings.push(`写入 Pi MCP 配置失败: ${err.message}`);
+  }
+  try {
+    writeZcode(cdpUrl, bin, written);
+  } catch (err) {
+    warnings.push(`写入 ZCode MCP 配置失败: ${err.message}`);
   }
 
   return { enabled, cdpUrl, written, removed, warnings };

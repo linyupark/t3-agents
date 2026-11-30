@@ -3,6 +3,39 @@
 按时间倒序记录本项目的改动、部署方式和踩过的坑。改完代码请在这里追加一条，
 并同步更新 `README.md` / `AGENTS.md`，避免后续 agent 从旧文档得出错误结论。
 
+## 2026-11-30
+
+### 新增 ZCode（zcode-agent）支持
+
+- 容器里的 ZCode 用 npm 包 `zcode-agent`（内含从 zai-org/ZCode Apache-2.0 源码构建的
+  headless 引擎，`zcode-agent acp` 暴露标准 ACP 接口）。官方 ZCode CLI 没有公开 npm 包
+  （`@zcode/cli` 在源码仓库里 `private: true`，GitHub Releases 只有桌面安装包），
+  自构建发行包还需要自托管下载地址，所以选了维护中的第三方包（要求 Node ≥ 22.13）。
+- 安装链路：`Dockerfile` 新增 `INSTALL_ZCODE`（默认 true），装进 `/opt/agents` 持久卷；
+  后台 agent 列表可更新。`zcode-agent --version` 只打印版本即退出，版本探测安全。
+- **模型配置的特殊性**：zcode-agent 的引擎把模型硬锁在 Z.ai 官方端点 + GLM 系列
+  （GLM-5.4 / GLM-5.3 / GLM-5.3-Flash，effort `low/high/max`），每次运行把 `~/.zcode`
+  复制进隔离 HOME 并把 provider 规则裁剪到只剩 `zai-api`（其 DESIGN §6.2），
+  第三方 baseUrl / 模型列表不生效。因此“第三方模型”卡片对 ZCode 只写所选配置的
+  **API Key** 到 `~/.zcode-agent/credentials.json`（等价 `zcode-agent login`，0600），
+  与用户已有字段共存（`__agentHub.zcodeProfile` 标记）；分配 OpenAI-Responses /
+  Anthropic 协议的配置时打警告。取消分配只删 hub 写入的字段。
+- **MCP / CDP**：写入 `~/.zcode/cli/config.json` 的 `mcp.servers.agenthub-cdp`
+  （`type: "stdio"` + `enabled: true`，这是 zcode 的 schema 要求）；`zcode-agent
+  run/task` 默认继承这里的 MCP；ACP 会话的 MCP 由 T3 经协议传入。
+- **Skills**：ZCode 技能目录 `~/.zcode/skills` 挂成 tmpfs（与 Claude 同构）；
+  专有技能挂 `/root/.zcode-local-skills`，`entrypoint.sh` 新增 `sync_zcode_skills()`
+  把专有（优先）和共享技能用符号链接并入，30 秒同步一次。
+  zcode-agent 的隔离 HOME 会跟随符号链接复制技能内容，链接是官方设计支持的。
+- **T3 接入**：T3 内置驱动不含 ZCode、ACP Registry 也没有该条目，文档说明用
+  Settings → Providers → Show more → Local ACP command（可执行文件
+  `zcode-agent-acp`）手动添加。不要尝试自动写 T3 设置注册 provider 实例。
+- 挂载新增 `CONFIG_DIR/zcode:/root/.zcode`、`CONFIG_DIR/zcode-agent:/root/.zcode-agent`；
+  `init.sh` / `entrypoint.sh` 建对应目录。后台 UI 的分配网格 4 列 → 5 列，
+  CDP 状态名加 ZCode。
+- `modelsSignature` 不含 ZCode：它的写入只有 credentials.json 的 key，不影响 T3
+  模型列表，无需触发 T3 重启。
+
 ## 2026-11-22
 
 ### 后台支持按模型配置思考等级

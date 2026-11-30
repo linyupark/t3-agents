@@ -6,7 +6,7 @@ import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import { ANTHROPIC_PROXY_URL, resolveAnthropicBase } from './anthropic-proxy.js';
 import { readJson, writeFileAtomic, writeJson } from './store.js';
 
-export const AGENT_KEYS = ['claude', 'codex', 'opencode', 'pi'];
+export const AGENT_KEYS = ['claude', 'codex', 'opencode', 'pi', 'zcode'];
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const MODEL_RE = /^[A-Za-z0-9._:/@+-]{1,160}$/;
@@ -572,6 +572,39 @@ export function applyModelConfig(models) {
     }
   } catch (err) {
     warnings.push(`写入 Pi 配置失败: ${err.message}`);
+  }
+
+  // ---------- ZCode (zcode-agent) ----------
+  // zcode-agent 的引擎把模型硬锁在 Z.ai 官方端点 + GLM 系列：每次运行会把
+  // ~/.zcode 复制到隔离 HOME 并把 provider 规则裁剪到只剩 zai-api（见其
+  // DESIGN §6.2），第三方网关的 baseUrl / 模型列表都不会生效。
+  // 它的取 key 顺序是 ZAI_API_KEY → ~/.zcode-agent/credentials.json（等价
+  // `zcode-agent login`）→ 桌面端 Z.ai key。这里采用 credentials.json：
+  // 写入所选配置的 apiKey，与用户已有文件共存（只动 agenthub 标记的字段）。
+  try {
+    const file = path.join(home, '.zcode-agent', 'credentials.json');
+    const doc = readJsonObject(file);
+    const profile = assigned('zcode');
+
+    if (profile) {
+      if (profile.protocol === 'anthropic' || profile.openaiApi === 'responses') {
+        warnings.push(
+          'ZCode (zcode-agent) 只能使用 Z.ai 官方端点的 GLM 系列模型；baseUrl 与模型列表不会生效，仅写入 API Key。Chat Completions 网关的 key 也要能在 Z.ai 端点使用。',
+        );
+      }
+      doc.apiKey = profile.apiKey;
+      doc.__agentHub = { ...(doc.__agentHub || {}), zcodeProfile: profile.id };
+      writeJson(file, doc, 0o600);
+      written.push('~/.zcode-agent/credentials.json');
+    } else if (doc.__agentHub?.zcodeProfile) {
+      delete doc.apiKey;
+      delete doc.__agentHub.zcodeProfile;
+      if (!Object.keys(doc.__agentHub).length) delete doc.__agentHub;
+      writeJson(file, doc, 0o600);
+      written.push('~/.zcode-agent/credentials.json');
+    }
+  } catch (err) {
+    warnings.push(`写入 ZCode 配置失败: ${err.message}`);
   }
 
   return { warnings, written, env };
