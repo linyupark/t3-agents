@@ -12,8 +12,10 @@
 #
 # 本脚本做四件事，均不改变 T3 与各 agent 的核心功能：
 #   A. 写 /etc/t3code/policy.json（T3 官方 managed policy，进程启动时强制读取）：
-#      telemetry=false、updates=off、锁死 agentFeedback/browser/device 三个
-#      上下文开关。organization 必填（T3 规定）。
+#      telemetry=false、updates=off、锁死 agentFeedback/device 两个上下文开关。
+#      T3 自带的预览浏览器默认不再锁死（enableAgentBrowserAccess 交给用户在
+#      T3 设置里控制）；需要完全关闭 agent 浏览器访问时设
+#      T3_HARDENING_LOCK_AGENT_BROWSER=1。organization 必填（T3 规定）。
 #      注意：T3 对 policy 的 schema 校验是"未知键拒绝启动"，升级 t3 后若
 #      schema 变化导致容器起不来，先把 T3_HARDENING=0 写进 .env 再排查。
 #   B. 预置环境变量（entrypoint 已 source 本脚本的同目录 env 文件）：
@@ -28,6 +30,7 @@
 #   T3_HARDENING=0                 关闭整个加固（默认 1）
 #   T3_HARDENING_BLOCK_INGEST=1    额外启用 /etc/hosts 黑洞（默认 0）
 #   T3_HARDENING_POLICY_ORG="..."  policy 里的组织名（默认 "Agent Hub local policy"）
+#   T3_HARDENING_LOCK_AGENT_BROWSER=1  锁死 enableAgentBrowserAccess=false（默认 0）
 
 set -u
 
@@ -47,6 +50,12 @@ echo "[harden] 应用 T3 Code 加固配置"
 POLICY_DIR=/etc/t3code
 POLICY_FILE="$POLICY_DIR/policy.json"
 POLICY_ORG="${T3_HARDENING_POLICY_ORG:-Agent Hub local policy}"
+# T3 的内置预览浏览器受 enableAgentBrowserAccess 控制。默认不写这个键，让用户
+# 在 T3 设置里自行开关；只有显式设 T3_HARDENING_LOCK_AGENT_BROWSER=1 才锁死为关。
+BROWSER_SETTING=""
+if [ "${T3_HARDENING_LOCK_AGENT_BROWSER:-0}" = "1" ]; then
+  BROWSER_SETTING='"enableAgentBrowserAccess": { "value": false, "locked": true },'
+fi
 
 mkdir -p "$POLICY_DIR"
 cat > "$POLICY_FILE" <<EOF
@@ -55,7 +64,7 @@ cat > "$POLICY_FILE" <<EOF
   "organization": "${POLICY_ORG}",
   "settings": {
     "agentFeedback": { "value": { "mode": "off" }, "locked": true },
-    "enableAgentBrowserAccess": { "value": false, "locked": true },
+${BROWSER_SETTING}
     "enableAgentDeviceAccess": { "value": false, "locked": true }
   },
   "limits": {
@@ -64,7 +73,7 @@ cat > "$POLICY_FILE" <<EOF
   }
 }
 EOF
-echo "[harden] managed policy -> $POLICY_FILE（遥测/更新关闭；agent 反馈、浏览器指令、设备指令锁死为关）"
+echo "[harden] managed policy -> $POLICY_FILE（遥测/更新关闭；agent 反馈、设备指令锁死为关；浏览器访问由 T3 设置控制）"
 
 # ---------- B. 环境变量（双保险：policy 之外再兜一层，也覆盖 relay tracing）----------
 export DO_NOT_TRACK=1

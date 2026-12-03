@@ -171,6 +171,8 @@
       Anthropic 端点默认从 baseUrl 去掉末尾的 <code>/v1</code>，也可以用 Anthropic baseUrl 单独指定
       （例如 DeepSeek 的 <code>https://api.deepseek.com/anthropic</code>）。
       Codex 需要 OpenAI Responses；OpenCode / Pi 两种都支持。
+      ZCode 通过 Anthropic Messages 调用上游，后台模型 id 会原样注册成 ZCode 的自定义模型（DeepSeek / MiMo / GLM 均可）；
+      ZCode 每个请求都带工具 schema，模型必须支持 tool calls。DeepSeek (dsh) 的模型 id 也保持后台填写的原样。
       保存后会自动写入各 agent 的配置文件。默认、快速和“更多模型”都会写进 OpenCode / Pi / Codex / Claude 的模型列表；
       勾选“视觉”表示该模型接受图片输入；勾选“推理”表示该模型支持思考等级。
       “思考等级”按模型填写，逗号分隔，例如 <code>low,medium,high</code>；留空表示不给这个模型配置等级。

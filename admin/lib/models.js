@@ -411,6 +411,236 @@ function modelEntries(profile) {
   return list;
 }
 
+// ---------- ZCode (zcode-agent) 自定义供应商 ----------
+// zcode-agent 的 ACP 层硬编码只认 GLM-5.4 / GLM-5.3 / GLM-5.3-Flash，但引擎
+// 本身支持在 zai-api 规则上注册任意模型 id（personalModelIds +
+// providerModelRules）。hub 把后台配置的模型写进
+// ~/.zcode/v2/provider_config.json，再由 scripts/zcode-model-patch.cjs 在
+// 运行时扩展 ACP 的模型白名单；T3 里显示和调用的都是后台配置的真实模型 id。
+const ZCODE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const ZCODE_REASONING_MAP =
+  '{\n  "thinking": {\n    "type": "enabled"\n  },\n  "output_config": {\n    "effort": reasoningLevel\n  }\n}';
+const ZCODE_DEFAULT_CONTEXT = 1000000;
+const ZCODE_MAX_OUTPUT_TOKENS = 128000;
+const ZCODE_GLM_MODELS = [
+  { id: 'GLM-5.4', pattern: /(?:^|[/:])glm[-_. ]?5[-_. ]?4$/i },
+  { id: 'GLM-5.3-Flash', pattern: /(?:^|[/:])glm[-_. ]?5[-_. ]?3[-_. ]?flash$/i },
+  { id: 'GLM-5.3', pattern: /(?:^|[/:])glm[-_. ]?5[-_. ]?3$/i },
+];
+
+// 仅用于 zcode-agent 内部模型白名单打不上补丁时的回退映射：把后台里的
+// GLM 模型 id 归一成官方 id。原生模式下不再使用。
+export function canonicalZcodeModel(value) {
+  const raw = String(value || '').trim().replace(/^sn[-_]/i, '');
+  if (!raw) return null;
+  for (const model of ZCODE_GLM_MODELS) {
+    if (model.pattern.test(raw)) return model.id;
+  }
+  return null;
+}
+
+export function zcodeModelCatalog(profile, warnings = []) {
+  const models = [];
+  for (const model of modelEntries(profile)) {
+    const attempts = Array.isArray(model.efforts) ? model.efforts : [];
+    const efforts = attempts.filter((effort) => ZCODE_EFFORT_LEVELS.includes(effort));
+    const ignored = attempts.filter((effort) => !ZCODE_EFFORT_LEVELS.includes(effort));
+    if (ignored.length) {
+      warnings.push(`ZCode：模型 ${model.id} 不支持思考等级 ${ignored.join(', ')}，已忽略。`);
+    }
+    models.push({
+      id: model.id,
+      name: model.name || model.id,
+      vision: model.vision === true,
+      reasoning: model.reasoning === true,
+      efforts,
+      // 回退映射用；原生模式下 zcode-agent 直接使用 id。
+      zcodeModel: canonicalZcodeModel(model.id) || undefined,
+      contextWindow:
+        Number(profile?.contextWindow) > 0
+          ? Number(profile.contextWindow)
+          : ZCODE_DEFAULT_CONTEXT,
+    });
+  }
+  const wanted = [profile?.defaultModel, profile?.fastModel]
+    .map((id) => String(id || '').trim())
+    .filter(Boolean);
+  const defaultModel =
+    wanted.map((id) => models.find((model) => model.id === id)?.id).find(Boolean) ||
+    models[0]?.id ||
+    '';
+  return { models, defaultModel };
+}
+
+function zcodeProviderModelRule(model) {
+  const efforts = Array.isArray(model.efforts) && model.efforts.length
+    ? model.efforts
+    : ['high'];
+  return {
+    providerId: 'zai-api',
+    modelId: model.id,
+    config: {
+      enabled: true,
+      properties: {
+        contextWindow: model.contextWindow || ZCODE_DEFAULT_CONTEXT,
+        inputFormat: { supportsImage: model.vision === true },
+      },
+      optionSpecs: {
+        // 引擎要求每个模型至少有一个 reasoning level；后台没填时用 high。
+        reasoningLevel: { values: efforts, map: ZCODE_REASONING_MAP },
+        maxOutputTokens: { max: ZCODE_MAX_OUTPUT_TOKENS },
+      },
+    },
+  };
+}
+
+function readZcodeCatalogIds(file) {
+  const doc = readJson(file, null);
+  if (!isPlainObject(doc) || !Array.isArray(doc.models)) return [];
+  return doc.models.map((model) => String(model?.id || '')).filter(Boolean);
+}
+
+// 写 ~/.zcode/v2/provider_config.json：zai-api 规则指向后台配置的 Anthropic
+// 端点，并把后台模型注册成 zai-api 的 personalModelIds + providerModelRules。
+// 保留用户原有的其它 provider / 模型规则；第一次写入前备份原文件，取消分配
+// 时还原（这个文件属于 ZCode 桌面端，不能永久改掉）。
+function writeZcodeProviderConfig(file, baseUrl, warnings, stateDir, catalog, previousIds) {
+  // 备份放在 ~/.zcode-agent，避免 zcode-agent 把备份文件也复制进会话 HOME。
+  const metaFile = path.join(stateDir, 'zcode-provider-config.json');
+  const backupFile = path.join(stateDir, 'zcode-provider-config.backup.json');
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const existed = fs.existsSync(file);
+  if (!fs.existsSync(metaFile)) {
+    if (existed) {
+      try {
+        fs.copyFileSync(file, backupFile);
+        fs.chmodSync(backupFile, 0o600);
+      } catch (err) {
+        warnings.push(`ZCode：备份 ${file} 失败: ${err.message}，本次不修改 provider 配置。`);
+        return false;
+      }
+    }
+    writeJson(metaFile, { existed }, 0o600);
+  }
+
+  let doc = readJson(file, null);
+  if (doc !== null && !isPlainObject(doc)) {
+    warnings.push(`ZCode：${file} 不是 JSON 对象，已重建；原文件已备份。`);
+    doc = null;
+  }
+  if (!isPlainObject(doc)) doc = {};
+  doc.schemaVersion = Number.isInteger(doc.schemaVersion) ? doc.schemaVersion : 1;
+  doc.config = isPlainObject(doc.config) ? doc.config : {};
+  doc.config.providerConfigRules = isPlainObject(doc.config.providerConfigRules)
+    ? doc.config.providerConfigRules
+    : {};
+  const rules = Array.isArray(doc.config.providerConfigRules.providerRules)
+    ? doc.config.providerConfigRules.providerRules
+    : [];
+  doc.config.providerConfigRules.providerRules = rules;
+
+  let rule = rules.find((entry) => isPlainObject(entry) && entry.providerId === 'zai-api');
+  if (!rule) {
+    rule = { providerId: 'zai-api', templateId: 'zai-api', config: {} };
+    rules.push(rule);
+  }
+  rule.templateId = rule.templateId || 'zai-api';
+  rule.config = isPlainObject(rule.config) ? rule.config : {};
+  rule.config.group = rule.config.group || 'standard-personal';
+  rule.config.api = {
+    ...(isPlainObject(rule.config.api) ? rule.config.api : {}),
+    type: 'anthropic-messages',
+    baseUrl,
+  };
+
+  const modelConfigRules = isPlainObject(doc.config.modelConfigRules)
+    ? doc.config.modelConfigRules
+    : {};
+  doc.config.modelConfigRules = {
+    ...modelConfigRules,
+    providerModelRules: Array.isArray(modelConfigRules.providerModelRules)
+      ? modelConfigRules.providerModelRules
+      : [],
+    manualProviderModelRules: Array.isArray(modelConfigRules.manualProviderModelRules)
+      ? modelConfigRules.manualProviderModelRules
+      : [],
+  };
+
+  // 移除上一次 hub 写入的模型，避免换配置后留下旧模型/重复规则。
+  const oldIds = new Set(previousIds);
+  if (Array.isArray(rule.config.personalModelIds)) {
+    rule.config.personalModelIds = rule.config.personalModelIds.filter(
+      (id) => !oldIds.has(String(id)),
+    );
+  }
+  doc.config.modelConfigRules.providerModelRules = doc.config.modelConfigRules.providerModelRules.filter(
+    (entry) => !(isPlainObject(entry) && entry.providerId === 'zai-api' && oldIds.has(String(entry.modelId))),
+  );
+
+  const ids = catalog.models.map((model) => model.id);
+  if (ids.length) {
+    rule.config.personalModelIds = [
+      ...new Set([...(rule.config.personalModelIds || []), ...ids]),
+    ];
+    doc.config.modelConfigRules.providerModelRules.push(
+      ...catalog.models.map(zcodeProviderModelRule),
+    );
+  }
+
+  writeJson(file, doc, 0o600);
+  return true;
+}
+
+function restoreZcodeProviderConfig(file, warnings, stateDir) {
+  const metaFile = path.join(stateDir, 'zcode-provider-config.json');
+  const backupFile = path.join(stateDir, 'zcode-provider-config.backup.json');
+  if (!fs.existsSync(metaFile)) return false;
+  const meta = readJson(metaFile, null);
+  if (!isPlainObject(meta)) {
+    warnings.push(`ZCode：${metaFile} 不是有效 JSON，无法判断原始 provider 配置，已保留当前文件。`);
+    return false;
+  }
+  if (meta.existed === true) {
+    if (!fs.existsSync(backupFile)) {
+      warnings.push(`ZCode：找不到备份 ${backupFile}，已保留当前 provider 配置。`);
+      return false;
+    }
+    try {
+      fs.copyFileSync(backupFile, file);
+      fs.chmodSync(file, 0o600);
+    } catch (err) {
+      warnings.push(`ZCode：还原 ${file} 失败: ${err.message}`);
+      return false;
+    }
+  } else {
+    fs.rmSync(file, { force: true });
+  }
+  fs.rmSync(metaFile, { force: true });
+  fs.rmSync(backupFile, { force: true });
+  return true;
+}
+
+// zcode-acp-shim / zcode-model-patch 读取的模型目录。没有模型时删除，
+// 让 shim 原样透传 zcode-agent 自带的三个 GLM 模型。
+function writeZcodeCatalog(file, profileId, catalog) {
+  if (!catalog.models.length) {
+    fs.rmSync(file, { force: true });
+    return false;
+  }
+  writeJson(
+    file,
+    {
+      version: 2,
+      native: true,
+      profile: profileId,
+      defaultModel: catalog.defaultModel,
+      models: catalog.models,
+    },
+    0o600,
+  );
+  return true;
+}
+
 function usesAgentHubModel(value) {
   if (typeof value === 'string') return value.startsWith('agenthub/');
   return Boolean(value && typeof value === 'object' && value.providerID === 'agenthub');
@@ -763,31 +993,66 @@ export function applyModelConfig(models) {
   }
 
   // ---------- ZCode (zcode-agent) ----------
-  // zcode-agent 的引擎把模型硬锁在 Z.ai 官方端点 + GLM 系列：每次运行会把
-  // ~/.zcode 复制到隔离 HOME 并把 provider 规则裁剪到只剩 zai-api（见其
-  // DESIGN §6.2），第三方网关的 baseUrl / 模型列表都不会生效。
-  // 它的取 key 顺序是 ZAI_API_KEY → ~/.zcode-agent/credentials.json（等价
-  // `zcode-agent login`）→ 桌面端 Z.ai key。这里采用 credentials.json：
-  // 写入所选配置的 apiKey，与用户已有文件共存（只动 agenthub 标记的字段）。
+  // zcode-agent 的引擎支持把任意模型注册到 zai-api 规则上（personalModelIds +
+  // providerModelRules），但它的 ACP 层硬编码只有三个 GLM id。hub 写入真实模型，
+  // 由 scripts/zcode-model-patch.cjs 在运行时扩展 ACP 白名单；T3 不需要映射。
   try {
-    const file = path.join(home, '.zcode-agent', 'credentials.json');
-    const doc = readJsonObject(file);
+    const liveDir = process.env.ZAI_CODE_LIVE_DIR || path.join(home, '.zcode');
+    const agentHome = process.env.ZAI_CODE_HOME || path.join(home, '.zcode-agent');
+    const providerFile = path.join(liveDir, 'v2', 'provider_config.json');
+    const catalogFile = path.join(agentHome, 'agenthub-models.json');
+    const credentialsFile = path.join(agentHome, 'credentials.json');
+    const doc = readJsonObject(credentialsFile);
     const profile = assigned('zcode');
 
     if (profile) {
-      warnings.push(
-        'ZCode (zcode-agent) 只能使用 Z.ai 官方端点的 GLM 系列模型：baseUrl 与模型列表不会生效，只会写入所选配置的 API Key。key 必须是可用的 Z.ai / BigModel key，否则 ZCode 虽然能显示模型，调用会认证失败。',
-      );
-      doc.apiKey = profile.apiKey;
+      const baseUrl = resolveAnthropicBase(profile);
+      const catalog = zcodeModelCatalog(profile, warnings);
+      const previousIds = readZcodeCatalogIds(catalogFile);
+      if (profile.protocol === 'openai') {
+        warnings.push(
+          'ZCode 通过 Anthropic Messages 协议调用上游；当前分配的是 OpenAI-only 配置，只有网关同时提供 Anthropic 端点时才能用。',
+        );
+      }
+      const endpointReady =
+        Boolean(baseUrl) &&
+        writeZcodeProviderConfig(providerFile, baseUrl, warnings, agentHome, catalog, previousIds);
+      if (!baseUrl) {
+        warnings.push('ZCode：当前配置没有 baseUrl，无法写入 zcode 的 provider 端点。');
+      } else if (endpointReady) {
+        written.push('~/.zcode/v2/provider_config.json');
+      }
+      if (endpointReady && writeZcodeCatalog(catalogFile, profile.id, catalog)) {
+        warnings.push(
+          `ZCode：已把 ${catalog.models.length} 个后台模型注册为自定义供应商模型（${catalog.models.map((model) => model.id).join('，')}），T3 里直接显示这些 id。模型必须支持工具调用（tool calls），否则 ZCode 会报 invalid_model_request。`,
+        );
+        written.push('~/.zcode-agent/agenthub-models.json');
+      } else if (endpointReady) {
+        warnings.push(
+          `ZCode：当前配置没有模型，T3 会显示 zcode-agent 内置的三个 GLM 模型（同样走 ${baseUrl}）。`,
+        );
+      }
+      if (!endpointReady) fs.rmSync(catalogFile, { force: true });
+      if (profile.apiKey) doc.apiKey = profile.apiKey;
+      else delete doc.apiKey;
       doc.__agentHub = { ...(doc.__agentHub || {}), zcodeProfile: profile.id };
-      writeJson(file, doc, 0o600);
+      writeJson(credentialsFile, doc, 0o600);
       written.push('~/.zcode-agent/credentials.json');
-    } else if (doc.__agentHub?.zcodeProfile) {
-      delete doc.apiKey;
-      delete doc.__agentHub.zcodeProfile;
-      if (!Object.keys(doc.__agentHub).length) delete doc.__agentHub;
-      writeJson(file, doc, 0o600);
-      written.push('~/.zcode-agent/credentials.json');
+    } else {
+      if (restoreZcodeProviderConfig(providerFile, warnings, agentHome)) {
+        written.push('~/.zcode/v2/provider_config.json');
+      }
+      if (fs.existsSync(catalogFile)) {
+        fs.rmSync(catalogFile, { force: true });
+        written.push('~/.zcode-agent/agenthub-models.json');
+      }
+      if (doc.__agentHub?.zcodeProfile) {
+        delete doc.apiKey;
+        delete doc.__agentHub.zcodeProfile;
+        if (!Object.keys(doc.__agentHub).length) delete doc.__agentHub;
+        writeJson(credentialsFile, doc, 0o600);
+        written.push('~/.zcode-agent/credentials.json');
+      }
     }
   } catch (err) {
     warnings.push(`写入 ZCode 配置失败: ${err.message}`);

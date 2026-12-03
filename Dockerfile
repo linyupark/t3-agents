@@ -75,7 +75,10 @@ COPY admin/public ./public
 COPY entrypoint.sh /entrypoint.sh
 # T3 启动前加固脚本（关遥测、收窄 agent 上下文注入），由 entrypoint.sh 调用
 COPY scripts/harden_t3.sh /opt/agent-hub/harden_t3.sh
-RUN chmod +x /entrypoint.sh /opt/agent-hub/harden_t3.sh
+# ZCode ACP 代理：给 zcode-agent 注册后台配置的自定义模型（含回退映射）
+COPY scripts/zcode-acp-shim.js /opt/agent-hub/bin/zcode-acp-shim
+COPY scripts/zcode-model-patch.cjs /opt/agent-hub/bin/zcode-model-patch.cjs
+RUN chmod +x /entrypoint.sh /opt/agent-hub/harden_t3.sh /opt/agent-hub/bin/zcode-acp-shim
 
 WORKDIR /workspace
 

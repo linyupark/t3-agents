@@ -5,6 +5,51 @@
 
 ## 2026-12-03
 
+### ZCode 接入第三方 Anthropic 网关 + 自定义模型；恢复 T3 内置浏览器
+
+- **ZCode 只写 key、不写端点的旧行为导致第三方网关不可用**：zcode-agent 每次
+  运行会复制 `~/.zcode` 并把 provider 规则裁剪到只剩 `zai-api`，但复制时
+  保留 `api.baseUrl`、只替换 access key。旧实现只写
+  `~/.zcode-agent/credentials.json`，于是调用仍然打到
+  `https://api.z.ai/api/anthropic`，用第三方网关 key 必然认证失败。
+  现在 `admin/lib/models.js` 会把分配给 ZCode 的配置的 Anthropic 端点写进
+  `~/.zcode/v2/provider_config.json` 的 `zai-api` 规则
+  （`api.type=anthropic-messages`，首次写入时把原文件备份到
+  `~/.zcode-agent/zcode-provider-config.backup.json`，取消分配时还原），
+  key 仍写 credentials.json。
+- **后台模型直接注册，不再做 id 映射**：引擎支持在 zai-api 规则上通过
+  `personalModelIds` + `modelConfigRules.providerModelRules` 注册任意模型
+  （zcode-agent 自己就是这样注册 GLM-5.4 的）。hub 现在把每个后台模型 id、
+  上下文窗口、视觉开关、思考等级和 max output 写进 provider config；新增
+  `scripts/zcode-model-patch.cjs` 作为 `node --require` 预加载模块，替换
+  zcode-agent 主进程里写死的 `normalizeModel / supportedEfforts /
+  supportsImage / effortProblem` 并扩展 `OFFICIAL_IDS`。
+  `scripts/zcode-acp-shim.js` 用 `node --require ... zcode-agent-acp.js`
+  启动它（不用 `NODE_OPTIONS`，避免 patch 引擎子进程）。T3 选择器里显示的
+  就是 `cn:deepseek-v4.1-flash`、`cn:glm-5.3-flash` 等真实 id。
+- **回退**：patch 会检查 zcode-agent `lib/models.js` 的导出结构；升级后结构
+  变化时 `apply()` 返回 false，shim 自动退回按 `zcodeModel` 映射到
+  GLM-5.4 / GLM-5.3 / GLM-5.3-Flash 的旧模式；`ZCODE_NATIVE_MODELS=0`
+  可强制回退。目录文件仍是 `~/.zcode-agent/agenthub-models.json`。
+- **Provider 自动迁移**：`admin/lib/t3-providers.js` 把 `agentHubZcode`
+  的 commandPath 从 `zcode-agent-acp` 改为 shim；旧版 hub 写的实例会原地
+  升级并保留 T3 加进来的 `customModels` 等字段，用户手工加的同类 provider
+  仍然不重复创建。
+- **浏览器被加固脚本误锁**：`scripts/harden_t3.sh` 之前把
+  `enableAgentBrowserAccess` 锁死为 false，T3 内置预览浏览器因此不可用。
+  现在默认不写这个 policy 键，由用户在 T3 设置里控制；需要强制关闭时设
+  `T3_HARDENING_LOCK_AGENT_BROWSER=1`。遥测、更新、agent 反馈、设备指令
+  仍然关闭/锁死。
+- **注意**：ZCode 每次请求都会带工具 schema，模型必须支持 tool calls；
+  `agnes-3.0-flash` 这类不支持工具的模型会报 `invalid_model_request`。
+- **验证**：隔离 HOME 下跑 `applyModelConfig` 全生命周期（写入 →
+  用户 provider 配置备份/保留 → 换模型清理旧规则 → 取消分配还原）；
+  `applyT3AcpProviders` 创建/迁移/删除；用真实网关 key 经 shim 分别选择
+  `cn:glm-5.3-flash`、`cn:deepseek-v4.1-flash`、`cn:mimo-v2.6-pro`
+  完成 prompt，均返回 `stopReason=end_turn`；`ZCODE_NATIVE_MODELS=0`
+  时回退映射也能跑通；admin 启动冒烟正常。`node --check` / `bash -n`
+  / 前端脚本检查全绿。
+
 ### 修复 ZCode / dsh 在 T3 里看不到、dsh 模型不生效
 
 - **dsh 补丁写错插件实例**：旧实现 `insert` 一个新的 `@deepseek-ai/dsh-llm-pi-ai`，
@@ -27,9 +72,9 @@
   （用户 provider 合并、旧 insert 清理、MCP 行保留、幂等、取消分配）；
   dsh ACP initialize/session-new 无警告，模型列表包含 agenthub 的 4 个模型；
   zcode ACP session 返回 GLM-5.4 / GLM-5.3 / GLM-5.3-Flash。
-- **注意**：ZCode 只能用 Z.ai 官方端点。把第三方网关配置分配给 zcode 时后台只会
-  写它的 API key；key 在 Z.ai 端点无效就会认证失败。需要单独建一个
-  Z.ai / BigModel 配置分配给 zcode。
+- **注意（已被本日上方“ZCode 接入第三方 Anthropic 网关”条目取代）**：当时 ZCode
+  只能用 Z.ai 官方端点。现在 hub 会把配置的 Anthropic baseUrl 写进
+  `~/.zcode/v2/provider_config.json`，并用 `zcode-acp-shim` 映射模型 id。
 
 ### 新增 DeepSeek Harness（dsh）支持
 
@@ -141,7 +186,7 @@
   自构建发行包还需要自托管下载地址，所以选了维护中的第三方包（要求 Node ≥ 22.13）。
 - 安装链路：`Dockerfile` 新增 `INSTALL_ZCODE`（默认 true），装进 `/opt/agents` 持久卷；
   后台 agent 列表可更新。`zcode-agent --version` 只打印版本即退出，版本探测安全。
-- **模型配置的特殊性**：zcode-agent 的引擎把模型硬锁在 Z.ai 官方端点 + GLM 系列
+- **模型配置的特殊性（历史；已被 2026-12-03 上方条目取代）**：zcode-agent 的引擎把模型硬锁在 Z.ai 官方端点 + GLM 系列
   （GLM-5.4 / GLM-5.3 / GLM-5.3-Flash，effort `low/high/max`），每次运行把 `~/.zcode`
   复制进隔离 HOME 并把 provider 规则裁剪到只剩 `zai-api`（其 DESIGN §6.2），
   第三方 baseUrl / 模型列表不生效。因此“第三方模型”卡片对 ZCode 只写所选配置的

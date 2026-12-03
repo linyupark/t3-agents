@@ -14,9 +14,12 @@ export const LOCAL_ACP_PROVIDERS = {
   zcode: {
     instanceId: 'agentHubZcode',
     displayName: 'ZCode (GLM)',
-    commandPath: 'zcode-agent-acp',
+    // ACP 启动器：原生注册后台配置的模型；zcode-agent 升级后结构不兼容时
+    // 自动回退到把 GLM id 映射成官方 id，并把默认模型固定到 defaultModel。
+    commandPath: '/opt/agent-hub/bin/zcode-acp-shim',
     commandArgs: [],
-    executables: ['zcode-agent-acp', 'zcode-agent'],
+    // 识别旧版 hub 创建的命令（zcode-agent-acp）和用户手工添加的同类 provider。
+    executables: ['zcode-acp-shim', 'zcode-agent-acp', 'zcode-agent'],
   },
   dsh: {
     instanceId: 'agentHubDsh',
@@ -77,6 +80,28 @@ export function applyT3AcpProviders(models) {
     const existing = instances[spec.instanceId];
 
     if (assigned) {
+      if (existing !== undefined && isLocalAcpInstance(existing, spec)) {
+        // 旧版 hub 写的 provider 用的是 zcode-agent-acp，升级后改成 shim；
+        // 保留 T3 可能加进来的 config.customModels 等字段。
+        const config = isRecord(existing.config) ? existing.config : {};
+        if (
+          commandBasename(config.commandPath) !== commandBasename(spec.commandPath) ||
+          JSON.stringify(config.commandArgs || []) !== JSON.stringify(spec.commandArgs)
+        ) {
+          instances[spec.instanceId] = {
+            ...existing,
+            config: {
+              ...config,
+              source: 'local',
+              commandPath: spec.commandPath,
+              commandArgs: spec.commandArgs,
+            },
+          };
+          created.push(spec.instanceId);
+          changed = true;
+        }
+        continue;
+      }
       if (hasLocalAcpProvider(instances, spec)) continue;
       if (existing !== undefined) {
         // id 被别的 provider 占用（用户手工改过），不能覆盖。

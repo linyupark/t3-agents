@@ -36,6 +36,8 @@ docker compose up -d --build
 | `T3_HARDENING` | `1` | T3 启动前加固（见下文[隐私与遥测加固](#隐私与遥测加固)）；`0` 关闭 |
 | `T3_HARDENING_BLOCK_INGEST` | `0` | `1` 时额外用 `/etc/hosts` 黑洞 T3 遥测域名（policy 失效的最后防线） |
 | `T3_HARDENING_POLICY_ORG` | `Agent Hub local policy` | managed policy 里的组织名 |
+| `ZCODE_NATIVE_MODELS` | `1` | `1` 时给 zcode-agent 打运行时补丁，原生显示后台模型；`0` 回退到 GLM 官方 id 映射 |
+| `T3_HARDENING_LOCK_AGENT_BROWSER` | `0` | `1` 时用 policy 锁死 `enableAgentBrowserAccess=false`。默认不锁，T3 内置预览浏览器由用户在 T3 设置里控制 |
 
 关于端口：容器使用 `network_mode: host`，Compose 里没有 `ports:` 映射。`T3_PORT`、`ADMIN_PORT` 写多少，宿主机就监听多少；如果和宿主机已有服务冲突，容器会启动失败，换一个空闲端口即可。`CDP_URL` 里的 `16002` 也是宿主机端口，不是映射出来的。
 
@@ -116,7 +118,7 @@ environment:
 | Codex | `~/.codex/config.toml` + `~/.codex/agenthub-models.json` | 自定义 provider，`wire_api = "responses"`，`model_catalog_json` 提供选择器里的自定义模型 |
 | OpenCode | `~/.config/opencode/opencode.json` | `providers.agenthub`（含 `models[].variants`）+ `model` / `small_model` |
 | Pi | `~/.pi/agent/models.json` + `settings.json` | `agenthub` provider + 默认模型 |
-| ZCode | `~/.zcode-agent/credentials.json` | 仅写入所选配置的 API Key（见下方 ZCode 说明） |
+| ZCode | `~/.zcode/v2/provider_config.json` + `~/.zcode-agent/credentials.json` + `~/.zcode-agent/agenthub-models.json` | zai-api 的 Anthropic 端点、API Key，以及 `personalModelIds` / `providerModelRules` 形式的后台模型注册（见下方 ZCode 说明） |
 | DeepSeek (dsh) | `~/.dsh/profiles/acp/cordis.patch.yml` + `AGENT_HUB_DSH_KEY` 环境变量 | pi-ai provider route（baseUrl/协议/模型/等级），key 不落盘（见下方 dsh 说明） |
 
 注意：
@@ -145,8 +147,10 @@ environment:
 
 容器里的 ZCode 不是官方 ZCode 桌面版，而是 npm 包 [`zcode-agent`](https://www.npmjs.com/package/zcode-agent)：它内含从 [zai-org/ZCode](https://github.com/zai-org/ZCode)（Apache-2.0）源码构建的 headless 引擎，`zcode-agent acp` 暴露标准 ACP 接口。要点：
 
-- **模型固定为 Z.ai 官方端点的 GLM 系列**（GLM-5.4 / GLM-5.3 / GLM-5.3-Flash）：引擎每次运行会把 `~/.zcode` 复制进隔离 HOME 并把 provider 规则裁剪到只剩 `zai-api`，第三方网关的 baseUrl / 模型列表对它不生效。给 ZCode 分配配置时只取该配置的 **API Key**，写入 `~/.zcode-agent/credentials.json`（等价 `zcode-agent login`）；key 必须是能在 Z.ai 端点使用的 Z.ai / BigModel key。
-- **在 T3 里接入**：后台在分配 ZCode 时会自动把 Local ACP provider 写进 `~/.t3/userdata/settings.json`（instance id `agentHubZcode`，可执行文件 `zcode-agent-acp`，等价 `zcode-agent acp`），保存后 T3 刷新即可看到 “ZCode (GLM)” 和 GLM-5.4 / GLM-5.3 / GLM-5.3-Flash。也可以手动在 Settings → Providers → Show more → **Local ACP command** 按同样命令添加；后台检测到同命令的本地 ACP provider 时不会重复创建。T3 内置驱动不含 ZCode，ACP 是唯一接入路径；T3 的 ACP Registry 里也没有 ZCode 条目。
+- **可以接任意 Anthropic Messages 兼容网关，并把后台模型注册成 ZCode 自己的模型**：zcode-agent 每次运行会把 `~/.zcode` 复制进隔离 HOME，并把 provider 规则裁剪到只剩 `zai-api`，但会保留该规则的 `api.baseUrl`。后台分配 ZCode 时写入 `~/.zcode/v2/provider_config.json`（`api.type=anthropic-messages` + 配置的 baseUrl）和 `~/.zcode-agent/credentials.json`；如果网关只支持 OpenAI 协议会打警告。
+- **后台模型 id 原样出现在 T3 里，不做映射**：后台把每个模型的 id 写进 zai-api 规则的 `personalModelIds`，并生成对应的 `modelConfigRules.providerModelRules`（上下文窗口、视觉、思考等级、max output）。`scripts/zcode-model-patch.cjs` 在 zcode-agent 主进程启动时扩展它写死的 ACP 模型白名单，`scripts/zcode-acp-shim.js` 用 `node --require` 启动 `zcode-agent-acp`；DeepSeek / MiMo / GLM 等模型都可以直接选。**模型必须支持工具调用（tool calls）**，否则 ZCode 会报 `invalid_model_request`（例如 `agnes-3.0-flash`）。
+- **回退**：如果 zcode-agent 升级后内部模块结构变化，补丁会返回 false，shim 自动退回旧映射模式，只显示能映射到 GLM-5.4 / GLM-5.3 / GLM-5.3-Flash 的模型；也可以设 `ZCODE_NATIVE_MODELS=0` 强制回退。
+- **在 T3 里接入**：后台在分配 ZCode 时会自动把 Local ACP provider 写进 `~/.t3/userdata/settings.json`（instance id `agentHubZcode`，可执行文件 `/opt/agent-hub/bin/zcode-acp-shim`）。旧版 hub 写的 `zcode-agent-acp` provider 会自动原地升级；用户手工添加的同类 provider 不重复创建。T3 内置驱动不含 ZCode，ACP 是唯一接入路径；T3 的 ACP Registry 里也没有 ZCode 条目。
 - 运行配置 / MCP / 技能与官方 ZCode 同构：MCP 在 `~/.zcode/cli/config.json` 的 `mcp.servers`（后台的 CDP 卡片会写入）；`zcode-agent run/task` 默认继承这里的 MCP。ACP 会话的 MCP 由 T3 通过协议传入。
 - 技能目录是 `~/.zcode/skills`（ZCode 专有）加共享技能的符号链接（entrypoint 启动时链接，快照会跟随链接复制目标内容）。
 - 引擎要求 Node ≥ 22.13（镜像 node:24 满足），不支持 Windows；容器是 Linux，没有影响。
@@ -279,6 +283,10 @@ T3 自己的预览浏览器：
 ├── CHANGELOG.md           # 按时间记录改动和踩坑
 ├── entrypoint.sh          # 目录准备 + Claude 技能视图 -> exec node server.js
 ├── init.sh                # 宿主机初始化
+├── scripts/
+│   ├── harden_t3.sh       # T3 启动前加固
+│   ├── zcode-acp-shim.js  # ZCode ACP 启动器（原生自定义模型 / 回退映射）
+│   └── zcode-model-patch.cjs # 运行时扩展 zcode-agent 的模型白名单
 ├── admin/
 │   ├── server.js          # Hono 后台 + 进程 supervisor
 │   ├── package.json
@@ -332,7 +340,7 @@ T3 自己的预览浏览器：
 - T3 服务端**默认发送产品遥测**（PostHog 风格，发往 `ingest.t3.codes`）与 relay 链路追踪。事件只含聚合维度（模型名、token 计数、平台、项目/线程数量等），**不含 prompt、代码内容、文件路径或 git remote**；安装 ID 是随机 UUID 的哈希。
 - T3 会给每个 agent 会话注入 `t3-code` MCP 服务器和一段运行环境/编排指令（ACP agent 的 prompt 还会被 `<t3_code_instructions>` 包裹）。没有身份替换或品牌推广，主要代价是上下文变长；其中浏览器指令、设备指令、反馈指令可通过设置关闭。
 - 本仓库默认启用 `scripts/harden_t3.sh`（`entrypoint.sh` 在启动 T3 前执行）：
-  1. 写 `/etc/t3code/policy.json`（T3 官方 managed policy）：关闭遥测与自动更新，锁死 agent 反馈（`t3_feedback`）、浏览器指令、设备指令；
+  1. 写 `/etc/t3code/policy.json`（T3 官方 managed policy）：关闭遥测与自动更新，锁死 agent 反馈（`t3_feedback`）和设备指令；浏览器访问默认不锁，保留 T3 内置预览浏览器的正常使用（需要强制关闭时设 `T3_HARDENING_LOCK_AGENT_BROWSER=1`）；
   2. 设 `DO_NOT_TRACK=1`、`T3CODE_TELEMETRY_ENABLED=false`、`T3CODE_OTEL_SDK_DISABLED=1`（覆盖 relay 追踪）；
   3. 每次启动删除 T3 匿名安装 ID；
   4. 可选 `T3_HARDENING_BLOCK_INGEST=1` 把遥测域名写进 `/etc/hosts` 黑洞。
