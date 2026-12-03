@@ -16,10 +16,11 @@ export const LOCAL_ACP_PROVIDERS = {
     displayName: 'ZCode (GLM)',
     // ACP 启动器：原生注册后台配置的模型；zcode-agent 升级后结构不兼容时
     // 自动回退到把 GLM id 映射成官方 id，并把默认模型固定到 defaultModel。
-    commandPath: '/opt/agent-hub/bin/zcode-acp-shim',
+    // /opt/agent-hub/package.json 是 "type": "module"，CJS shim 必须用 .cjs。
+    commandPath: '/opt/agent-hub/bin/zcode-acp-shim.cjs',
     commandArgs: [],
-    // 识别旧版 hub 创建的命令（zcode-agent-acp）和用户手工添加的同类 provider。
-    executables: ['zcode-acp-shim', 'zcode-agent-acp', 'zcode-agent'],
+    // 识别旧版 hub 创建的命令（zcode-agent-acp / 无扩展名 shim）和用户手工加的同类 provider。
+    executables: ['zcode-acp-shim.cjs', 'zcode-acp-shim', 'zcode-agent-acp', 'zcode-agent'],
   },
   dsh: {
     instanceId: 'agentHubDsh',

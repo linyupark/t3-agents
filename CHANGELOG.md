@@ -24,7 +24,7 @@
   `scripts/zcode-model-patch.cjs` 作为 `node --require` 预加载模块，替换
   zcode-agent 主进程里写死的 `normalizeModel / supportedEfforts /
   supportsImage / effortProblem` 并扩展 `OFFICIAL_IDS`。
-  `scripts/zcode-acp-shim.js` 用 `node --require ... zcode-agent-acp.js`
+  `scripts/zcode-acp-shim.cjs` 用 `node --require ... zcode-agent-acp.js`
   启动它（不用 `NODE_OPTIONS`，避免 patch 引擎子进程）。T3 选择器里显示的
   就是 `cn:deepseek-v4.1-flash`、`cn:glm-5.3-flash` 等真实 id。
 - **回退**：patch 会检查 zcode-agent `lib/models.js` 的导出结构；升级后结构
@@ -35,6 +35,13 @@
   的 commandPath 从 `zcode-agent-acp` 改为 shim；旧版 hub 写的实例会原地
   升级并保留 T3 加进来的 `customModels` 等字段，用户手工加的同类 provider
   仍然不重复创建。
+- **修复 shim 被当成 ESM 加载**：`/opt/agent-hub/package.json` 是
+  `"type": "module"`，最初把 shim 复制成无扩展名的 `zcode-acp-shim`，
+  Node 会按 ESM 加载并报 `require is not defined`，T3 里表现为
+  “The ACP agent could not create a test session.”。现在源文件和镜像内文件
+  都使用 `.cjs`（`/opt/agent-hub/bin/zcode-acp-shim.cjs`），Dockerfile 显式
+  `chmod 755`，patch 文件显式 `chmod 644`；旧 provider 实例会按 basename
+  自动迁移到新路径。
 - **浏览器被加固脚本误锁**：`scripts/harden_t3.sh` 之前把
   `enableAgentBrowserAccess` 锁死为 false，T3 内置预览浏览器因此不可用。
   现在默认不写这个 policy 键，由用户在 T3 设置里控制；需要强制关闭时设

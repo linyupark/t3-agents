@@ -148,9 +148,9 @@ environment:
 容器里的 ZCode 不是官方 ZCode 桌面版，而是 npm 包 [`zcode-agent`](https://www.npmjs.com/package/zcode-agent)：它内含从 [zai-org/ZCode](https://github.com/zai-org/ZCode)（Apache-2.0）源码构建的 headless 引擎，`zcode-agent acp` 暴露标准 ACP 接口。要点：
 
 - **可以接任意 Anthropic Messages 兼容网关，并把后台模型注册成 ZCode 自己的模型**：zcode-agent 每次运行会把 `~/.zcode` 复制进隔离 HOME，并把 provider 规则裁剪到只剩 `zai-api`，但会保留该规则的 `api.baseUrl`。后台分配 ZCode 时写入 `~/.zcode/v2/provider_config.json`（`api.type=anthropic-messages` + 配置的 baseUrl）和 `~/.zcode-agent/credentials.json`；如果网关只支持 OpenAI 协议会打警告。
-- **后台模型 id 原样出现在 T3 里，不做映射**：后台把每个模型的 id 写进 zai-api 规则的 `personalModelIds`，并生成对应的 `modelConfigRules.providerModelRules`（上下文窗口、视觉、思考等级、max output）。`scripts/zcode-model-patch.cjs` 在 zcode-agent 主进程启动时扩展它写死的 ACP 模型白名单，`scripts/zcode-acp-shim.js` 用 `node --require` 启动 `zcode-agent-acp`；DeepSeek / MiMo / GLM 等模型都可以直接选。**模型必须支持工具调用（tool calls）**，否则 ZCode 会报 `invalid_model_request`（例如 `agnes-3.0-flash`）。
+- **后台模型 id 原样出现在 T3 里，不做映射**：后台把每个模型的 id 写进 zai-api 规则的 `personalModelIds`，并生成对应的 `modelConfigRules.providerModelRules`（上下文窗口、视觉、思考等级、max output）。`scripts/zcode-model-patch.cjs` 在 zcode-agent 主进程启动时扩展它写死的 ACP 模型白名单，`scripts/zcode-acp-shim.cjs` 用 `node --require` 启动 `zcode-agent-acp`；DeepSeek / MiMo / GLM 等模型都可以直接选。**模型必须支持工具调用（tool calls）**，否则 ZCode 会报 `invalid_model_request`（例如 `agnes-3.0-flash`）。
 - **回退**：如果 zcode-agent 升级后内部模块结构变化，补丁会返回 false，shim 自动退回旧映射模式，只显示能映射到 GLM-5.4 / GLM-5.3 / GLM-5.3-Flash 的模型；也可以设 `ZCODE_NATIVE_MODELS=0` 强制回退。
-- **在 T3 里接入**：后台在分配 ZCode 时会自动把 Local ACP provider 写进 `~/.t3/userdata/settings.json`（instance id `agentHubZcode`，可执行文件 `/opt/agent-hub/bin/zcode-acp-shim`）。旧版 hub 写的 `zcode-agent-acp` provider 会自动原地升级；用户手工添加的同类 provider 不重复创建。T3 内置驱动不含 ZCode，ACP 是唯一接入路径；T3 的 ACP Registry 里也没有 ZCode 条目。
+- **在 T3 里接入**：后台在分配 ZCode 时会自动把 Local ACP provider 写进 `~/.t3/userdata/settings.json`（instance id `agentHubZcode`，可执行文件 `/opt/agent-hub/bin/zcode-acp-shim.cjs`）。旧版 hub 写的 `zcode-agent-acp` provider 会自动原地升级；用户手工添加的同类 provider 不重复创建。T3 内置驱动不含 ZCode，ACP 是唯一接入路径；T3 的 ACP Registry 里也没有 ZCode 条目。
 - 运行配置 / MCP / 技能与官方 ZCode 同构：MCP 在 `~/.zcode/cli/config.json` 的 `mcp.servers`（后台的 CDP 卡片会写入）；`zcode-agent run/task` 默认继承这里的 MCP。ACP 会话的 MCP 由 T3 通过协议传入。
 - 技能目录是 `~/.zcode/skills`（ZCode 专有）加共享技能的符号链接（entrypoint 启动时链接，快照会跟随链接复制目标内容）。
 - 引擎要求 Node ≥ 22.13（镜像 node:24 满足），不支持 Windows；容器是 Linux，没有影响。
@@ -285,7 +285,7 @@ T3 自己的预览浏览器：
 ├── init.sh                # 宿主机初始化
 ├── scripts/
 │   ├── harden_t3.sh       # T3 启动前加固
-│   ├── zcode-acp-shim.js  # ZCode ACP 启动器（原生自定义模型 / 回退映射）
+│   ├── zcode-acp-shim.cjs # ZCode ACP 启动器（原生自定义模型 / 回退映射）
 │   └── zcode-model-patch.cjs # 运行时扩展 zcode-agent 的模型白名单
 ├── admin/
 │   ├── server.js          # Hono 后台 + 进程 supervisor
