@@ -1,0 +1,111 @@
+import fs from 'node:fs';
+import { readJson, writeJson } from './store.js';
+import { t3SettingsFile } from './t3-models.js';
+
+// T3 的本地 ACP provider：ZCode 和 DeepSeek Harness（dsh）都没有内置驱动，
+// 只能通过 acpRegistry driver + source: "local" 接入。后台在保存模型分配后
+// 直接把 providerInstances 写进 T3 设置，省掉手工 “Local ACP command” 步骤。
+//
+// 只管理 hub 自己创建的 instance id；如果用户已经手工加过命令名相同的本地
+// ACP provider，就不再重复添加（避免出现两个 ZCode / dsh 卡片）。
+const ACP_DRIVER = 'acpRegistry';
+
+export const LOCAL_ACP_PROVIDERS = {
+  zcode: {
+    instanceId: 'agentHubZcode',
+    displayName: 'ZCode (GLM)',
+    commandPath: 'zcode-agent-acp',
+    commandArgs: [],
+    executables: ['zcode-agent-acp', 'zcode-agent'],
+  },
+  dsh: {
+    instanceId: 'agentHubDsh',
+    displayName: 'DeepSeek Harness (dsh)',
+    commandPath: 'dsh',
+    commandArgs: ['--profile', 'acp'],
+    executables: ['dsh'],
+  },
+};
+
+function isRecord(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function commandBasename(value) {
+  const text = String(value || '').trim().replace(/\\/g, '/');
+  const base = text.slice(text.lastIndexOf('/') + 1);
+  return base.replace(/\.(?:cmd|bat|exe)$/iu, '');
+}
+
+function isLocalAcpInstance(instance, spec) {
+  if (!isRecord(instance) || instance.driver !== ACP_DRIVER) return false;
+  const config = instance.config;
+  if (!isRecord(config) || config.source !== 'local') return false;
+  return spec.executables.includes(commandBasename(config.commandPath));
+}
+
+function hasLocalAcpProvider(instances, spec) {
+  return Object.values(instances).some((instance) => isLocalAcpInstance(instance, spec));
+}
+
+// 按当前分配同步 T3 设置里的本地 ACP provider：
+// - 有分配且还没有同类 provider：创建 acpRegistry + local 条目；
+// - 取消分配：只删 hub 自己创建的 instance（用户手工添加的保留）。
+export function applyT3AcpProviders(models) {
+  const file = t3SettingsFile();
+  const assignments = models?.assignments || {};
+  const warnings = [];
+  const created = [];
+  const fileExists = fs.existsSync(file);
+
+  let doc = readJson(file, null);
+  if (!isRecord(doc)) {
+    if (fileExists) {
+      warnings.push(
+        `无法解析 T3 设置文件 ${file}，ZCode / DeepSeek Harness 的 provider 不会自动创建。`,
+      );
+      return { written: false, file, instances: created, warnings };
+    }
+    doc = {};
+  }
+
+  const instances = isRecord(doc.providerInstances) ? doc.providerInstances : {};
+  let changed = false;
+
+  for (const [agent, spec] of Object.entries(LOCAL_ACP_PROVIDERS)) {
+    const assigned = Boolean(assignments[agent]);
+    const existing = instances[spec.instanceId];
+
+    if (assigned) {
+      if (hasLocalAcpProvider(instances, spec)) continue;
+      if (existing !== undefined) {
+        // id 被别的 provider 占用（用户手工改过），不能覆盖。
+        warnings.push(
+          `T3 设置里的 provider id "${spec.instanceId}" 已被占用，无法为 ${agent} 自动创建本地 ACP provider；请在 T3 设置里手动添加 ${spec.commandPath}。`,
+        );
+        continue;
+      }
+      instances[spec.instanceId] = {
+        driver: ACP_DRIVER,
+        displayName: spec.displayName,
+        enabled: true,
+        config: {
+          source: 'local',
+          commandPath: spec.commandPath,
+          commandArgs: spec.commandArgs,
+        },
+      };
+      created.push(spec.instanceId);
+      changed = true;
+    } else if (existing !== undefined && isLocalAcpInstance(existing, spec)) {
+      delete instances[spec.instanceId];
+      changed = true;
+    }
+  }
+
+  if (!changed) return { written: false, file, instances: created, warnings };
+
+  doc.providerInstances = instances;
+  writeJson(file, doc, 0o600);
+  return { written: true, file, instances: created, warnings };
+}

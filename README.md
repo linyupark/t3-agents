@@ -146,7 +146,7 @@ environment:
 容器里的 ZCode 不是官方 ZCode 桌面版，而是 npm 包 [`zcode-agent`](https://www.npmjs.com/package/zcode-agent)：它内含从 [zai-org/ZCode](https://github.com/zai-org/ZCode)（Apache-2.0）源码构建的 headless 引擎，`zcode-agent acp` 暴露标准 ACP 接口。要点：
 
 - **模型固定为 Z.ai 官方端点的 GLM 系列**（GLM-5.4 / GLM-5.3 / GLM-5.3-Flash）：引擎每次运行会把 `~/.zcode` 复制进隔离 HOME 并把 provider 规则裁剪到只剩 `zai-api`，第三方网关的 baseUrl / 模型列表对它不生效。给 ZCode 分配配置时只取该配置的 **API Key**，写入 `~/.zcode-agent/credentials.json`（等价 `zcode-agent login`）；key 必须是能在 Z.ai 端点使用的 Z.ai / BigModel key。
-- **在 T3 里接入**：Settings → Providers → Show more → **Local ACP command**，可执行文件填 `zcode-agent-acp`（T3 的 provider 表单只需要可执行名；`zcode-agent-acp` 等价 `zcode-agent acp`），显示名随意（如 ZCode）。T3 内置驱动不含 ZCode，ACP 是唯一接入路径；T3 的 ACP Registry 里也没有 ZCode 条目。
+- **在 T3 里接入**：后台在分配 ZCode 时会自动把 Local ACP provider 写进 `~/.t3/userdata/settings.json`（instance id `agentHubZcode`，可执行文件 `zcode-agent-acp`，等价 `zcode-agent acp`），保存后 T3 刷新即可看到 “ZCode (GLM)” 和 GLM-5.4 / GLM-5.3 / GLM-5.3-Flash。也可以手动在 Settings → Providers → Show more → **Local ACP command** 按同样命令添加；后台检测到同命令的本地 ACP provider 时不会重复创建。T3 内置驱动不含 ZCode，ACP 是唯一接入路径；T3 的 ACP Registry 里也没有 ZCode 条目。
 - 运行配置 / MCP / 技能与官方 ZCode 同构：MCP 在 `~/.zcode/cli/config.json` 的 `mcp.servers`（后台的 CDP 卡片会写入）；`zcode-agent run/task` 默认继承这里的 MCP。ACP 会话的 MCP 由 T3 通过协议传入。
 - 技能目录是 `~/.zcode/skills`（ZCode 专有）加共享技能的符号链接（entrypoint 启动时链接，快照会跟随链接复制目标内容）。
 - 引擎要求 Node ≥ 22.13（镜像 node:24 满足），不支持 Windows；容器是 Linux，没有影响。
@@ -156,8 +156,8 @@ environment:
 
 容器里的 DeepSeek 是官方的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（npm 包 [`@deepseek-ai/dsh`](https://www.npmjs.com/package/@deepseek-ai/dsh)），`dsh --profile acp` 暴露标准 ACP 接口。要点：
 
-- **两条模型路径**：官方 DeepSeek API 是默认 provider，key 放 `DEEPSEEK_API_KEY` 环境变量（api-key provider 默认读取），模型列表自动从 DeepSeek API 拉取；第三方网关走 `llm-pi-ai` provider route，后台分配配置时写入 `~/.dsh/profiles/acp/cordis.patch.yml`（baseUrl / 协议 / 模型 / 思考等级），key 经 `AGENT_HUB_DSH_KEY` 环境变量注入（不落盘）。
-- **在 T3 里接入**：Settings → Providers → Show more → **Local ACP command**，可执行文件填 `dsh`、参数每行一个（`--profile`、`acp`），显示名随意。T3 的官方文档即以 dsh 为例；T3 源码对 `dsh` 的 ACP 探测有专门的历史隔离处理。
+- **两条模型路径**：官方 DeepSeek API 是默认 provider，key 放 `DEEPSEEK_API_KEY` 环境变量（api-key provider 默认读取），模型列表自动从 DeepSeek API 拉取；第三方网关走 `llm-pi-ai` provider route，后台分配配置时写入 `~/.dsh/profiles/acp/cordis.patch.yml`（baseUrl / 协议 / 模型 / 思考等级），key 经 `AGENT_HUB_DSH_KEY` 环境变量注入（不落盘）。补丁必须 **patch 已存在的 `id: llm-pi-ai` 条目**，不能 insert 第二个 `@deepseek-ai/dsh-llm-pi-ai` 插件实例（会报 provider 重复注册，agenthub 模型不生效）；后台还会把 `acp` 和 `agent-default-model` 的默认模型指到 agenthub 的 `defaultModel`，避免新会话默认使用没有 key 的官方 API。后台会合并用户在同一个文件里写的普通对象 provider 配置，遇到 `!!js` 表达式则跳过并提示。
+- **在 T3 里接入**：后台在分配 dsh 时会自动把 Local ACP provider 写进 `~/.t3/userdata/settings.json`（instance id `agentHubDsh`，命令 `dsh`，参数 `--profile acp`），保存后 T3 刷新即可看到 “DeepSeek Harness (dsh)”，模型列表里同时包含官方 endpoint 和 `agenthub` 网关的模型。也可以手动在 Settings → Providers → Show more → **Local ACP command** 添加；后台检测到同命令的本地 ACP provider 时不会重复创建。T3 的官方文档即以 dsh 为例；T3 源码对 `dsh` 的 ACP 探测有专门的历史隔离处理。
 - **MCP**：dsh 没有 JSON 形式的 MCP 配置，用的是 cordis patch（YAML）里 `dsh-mcp-client` 的 insert 行。后台 CDP 卡片写入 `serverName: agenthub-cdp` 的 stdio 行；该文件由后台和用户共同管理，后台只动自己固定 id 的行。
 - **技能**：dsh 原生读取 `~/.agents/skills`（共享技能目录）和项目里的 `.agents/skills`，无需同步；专有技能可放 `$DSH_HOME` 下的自定义 root（需要改 patch 配置，一般用共享目录即可）。
 - **遥测**：dsh 的 OTel session 上传默认 `FEEDBACK_ONLY`（提交反馈时把会话上下文发给 DeepSeek 的收集器），加固脚本已设 `DSH_TELEMETRY_MODE=DISABLED` 关闭；官方 API 请求附带的 session-log 是独立通道（不影响第三方网关），如需关闭在 patch 里 disable `session-log-deepseek`。
@@ -289,6 +289,7 @@ T3 自己的预览浏览器：
 │   │   ├── browser.js     # CDP 探测 / MCP 配置写入
 │   │   ├── models.js      # 各 agent 配置文件生成
 │   │   ├── t3-models.js   # Claude 额外模型写入 T3 设置
+│   │   ├── t3-providers.js # ZCode / dsh 的 Local ACP provider 写入 T3 设置
 │   │   ├── multica.js     # Multica CLI 封装
 │   │   ├── procs.js       # 子进程 + 环形日志
 │   │   ├── store.js       # 设置持久化 / token

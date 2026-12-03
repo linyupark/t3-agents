@@ -25,6 +25,7 @@ T3 Code Agent Hub：在单个 Docker 容器里运行 T3 Code 控制面、多个 
 | `admin/lib/store.js` | 设置读写、原子写入、Basic Auth token |
 | `admin/lib/models.js` | 第三方模型配置生成/清理，返回需要注入的环境变量 |
 | `admin/lib/t3-models.js` | 把 Claude 的额外模型写进 T3 自己的 `providerInstances.claudeAgent.config.customModels`（T3 的 Claude 选择器只认这里） |
+| `admin/lib/t3-providers.js` | 分配 ZCode / dsh 时把 Local ACP provider 写进 T3 的 `providerInstances`（`agentHubZcode` / `agentHubDsh`）；用户手工加的同类 provider 不重复创建 |
 | `admin/lib/anthropic-proxy.js` | 挂在管理后台同端口 `/anthropic-proxy` 的 Anthropic 转发：去掉 Claude Code 的 `x-anthropic-billing-header` 块，再转发到真实上游 |
 | `admin/lib/browser.js` | CDP 探测、`chrome-devtools-mcp` 管理、四个 agent 的 MCP 配置写入/清理、T3 浏览器状态 |
 | `admin/lib/agents.js` | Agent/工具版本查询与 npm 更新 |
@@ -87,8 +88,8 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
   - OpenCode：`~/.config/opencode/opencode.json` 的 `mcp.servers.agenthub-cdp`
   - Pi：`~/.pi/agent/mcp.json` 的 `mcpServers.agenthub-cdp`
   - ZCode：`~/.zcode/cli/config.json` 的 `mcp.servers.agenthub-cdp`（zcode-agent run/task 默认继承这里的 MCP；ACP 会话的 MCP 由 T3 经协议传入）
-  - DeepSeek (dsh)：`~/.dsh/profiles/acp/cordis.patch.yml` 的 `dsh-mcp-client` insert 行（`serverName: agenthub-cdp`、`transport: stdio`、`failOnStartupError: false`）；与 `models.js` 写的模型 provider 行同文件共存，各自只清自己固定 id 的行
-- 清理时只删 `agenthub-cdp`，绝不能动用户已有的其他 MCP 条目。dsh 补丁里按固定 id（`agenthub-cdp-mcp` / `agenthub-hub-models`）识别 hub 写的行；**不能按对象引用过滤**（parse 两次的对象不同），也不能删整个文件（用户自定义行会丢）。
+  - DeepSeek (dsh)：`~/.dsh/profiles/acp/cordis.patch.yml` 的 `dsh-mcp-client` insert 行（`serverName: agenthub-cdp`、`transport: stdio`、`failOnStartupError: false`）；与 `models.js` 写的 `llm-pi-ai` patch 行同文件共存，各自只清自己的行
+- 清理时只删 `agenthub-cdp`，绝不能动用户已有的其他 MCP 条目。dsh 补丁里按固定 id（MCP 是 `agenthub-cdp-mcp`，模型是 `llm-pi-ai` patch 条目里的 `providers.agenthub`）识别 hub 写的行；**不能按对象引用过滤**（parse 两次的对象不同），也不能删整个文件（用户自定义行会丢）。`models.js` 的旧行清理只认 `agenthub-hub-models` / `agenthub-key-env` 两个 id，不能用 `agenthub-` 前缀，否则会误删 MCP 行。
 - `chrome-devtools-mcp` 镜像内装在 `/usr/local`；后台更新会装进持久卷 `/opt/agents`，并优先使用卷里的版本。
 - **T3 自带预览浏览器不能接外部 CDP**：它固定启动自己下载的 headless Chrome，用 `--remote-debugging-pipe` 控制。T3 内 agent 用 `preview_*` 工具；外部 CDP 是另一套给 agent 用的工具。
 - root 容器必须保留 `T3CODE_SERVER_BROWSER_SANDBOX=0`，否则 Chrome sandbox 起不来；`shm_size: ${SHM_SIZE:-1g}` 的默认值也不要删。
@@ -102,8 +103,8 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
 - 自定义模型 ID 不在 Claude Code 内置清单里时，用 `CLAUDE_CODE_MAX_CONTEXT_TOKENS` 声明窗口（配置里的“上下文窗口”字段）；否则 Claude 会按 1M 猜测。
 - Codex 只支持 OpenAI Responses（`wire_api = "responses"`）。
 - OpenCode / Pi 两种协议都支持。
-- **ZCode（zcode-agent）的模型固定为 Z.ai 官方端点的 GLM 系列**：引擎每次运行把 `~/.zcode` 复制进隔离 HOME 并把 provider 规则裁剪到只剩 `zai-api`（见其 DESIGN §6.2），第三方 baseUrl / 模型列表不生效。分配配置时只写 `~/.zcode-agent/credentials.json`（`{"apiKey": ...}`，等价 `zcode-agent login`，与已有字段共存，`__agentHub.zcodeProfile` 标记 hub 管理），并打警告说明 baseUrl/模型列表不生效；取消分配时只删 hub 写入的 `apiKey` 和标记。T3 通过 Local ACP command（`zcode-agent-acp`）接入，不要尝试写 T3 设置自动注册。
-- **DeepSeek (dsh) 官方 API 与第三方网关是两条路**：官方 API 用 `DEEPSEEK_API_KEY`（api-key provider 默认读取），模型列表自动从 DeepSeek API 拉取；第三方网关走 `llm-pi-ai` 的 provider route，写在 `~/.dsh/profiles/acp/cordis.patch.yml`（`$DSH_HOME` 下）。hub 分配时写 pi-ai route（`apiKeyEnv: AGENT_HUB_DSH_KEY`，key 经 supervisor 的 process.env 注入、不落盘，和 Codex 同模式），env key 变化会触发 T3 重启（`server.js` 与 Codex 一起处理）；取消分配只删 hub 的 insert 行。思考等级写模型的 `reasoningEfforts`（level→API 值映射），dsh 的默认等级是 `off/low/high/max`。dsh 对第三方网关默认不信任 developer 角色（pi-ai 兼容开关），网关报错时优先在 route 的 `compat` 加 `supportsDeveloperRole: false` 和 `maxTokensField: max_tokens`——hub 不代写，留给用户。T3 通过 Local ACP command（`dsh --profile acp`）接入，T3 源码对 dsh 的 ACP probe 有专门的历史隔离处理（`isolateDeepSeekProbeHistory`），命令必须是 `dsh` 或带 `--profile acp`。
+- **ZCode（zcode-agent）的模型固定为 Z.ai 官方端点的 GLM 系列**：引擎每次运行把 `~/.zcode` 复制进隔离 HOME 并把 provider 规则裁剪到只剩 `zai-api`（见其 DESIGN §6.2），第三方 baseUrl / 模型列表不生效。分配配置时只写 `~/.zcode-agent/credentials.json`（`{"apiKey": ...}`，等价 `zcode-agent login`，与已有字段共存，`__agentHub.zcodeProfile` 标记 hub 管理），并打警告说明 baseUrl/模型列表不生效；取消分配时只删 hub 写入的 `apiKey` 和标记。T3 没有 ZCode 内置驱动，`admin/lib/t3-providers.js` 会在分配时自动写 Local ACP provider（instance id `agentHubZcode`，命令 `zcode-agent-acp`）；用户手工加过同类命令的 provider 时不会重复创建。
+- **DeepSeek (dsh) 官方 API 与第三方网关是两条路**：官方 API 用 `DEEPSEEK_API_KEY`（api-key provider 默认读取），模型列表自动从 DeepSeek API 拉取；第三方网关走 `llm-pi-ai` 的 provider route，写在 `~/.dsh/profiles/acp/cordis.patch.yml`（`$DSH_HOME` 下）。**必须 patch 已有的 `id: llm-pi-ai` 条目，不能 insert 一个新的 `@deepseek-ai/dsh-llm-pi-ai` 插件实例**：acp profile 已经加载过该插件，重复实例会报 `configurable provider "amazon-bedrock" is already declared`，agenthub 的模型也不会注册。`config` 是整体替换而非深合并，`writeDshPatch()` 会把用户在同一文件里对 `llm-pi-ai` 写的普通对象配置合并进来；遇到 `!!js` 表达式则跳过并警告，不覆盖。同时把 `acp` 和 `agent-default-model` 的 `provider`/`model` 指到 agenthub 的 `defaultModel`（这两个条目的用户配置也会合并），否则新会话默认落到没有 key 的 `deepseek-official`。hub 写 `apiKeyEnv: AGENT_HUB_DSH_KEY`（key 经 supervisor 的 process.env 注入、不落盘，和 Codex 同模式），env key 变化会触发 T3 重启（`server.js` 与 Codex 一起处理）；取消分配只删 hub 的 patch 行。思考等级写模型的 `reasoningEfforts`（level→API 值映射），dsh 的默认等级是 `off/low/high/max`。dsh 对第三方网关默认不信任 developer 角色（pi-ai 兼容开关），网关报错时优先在 route 的 `compat` 加 `supportsDeveloperRole: false` 和 `maxTokensField: max_tokens`——hub 不代写，留给用户。T3 通过 Local ACP provider 接入（`admin/lib/t3-providers.js` 自动写 instance id `agentHubDsh`，命令 `dsh --profile acp`）；T3 源码对 dsh 的 ACP probe 有专门的历史隔离处理（`isolateDeepSeekProbeHistory`），命令必须是 `dsh` 或带 `--profile acp`。
 - **默认模型、快速模型和额外模型都要写进模型列表**：配置里的 `models[]` 是完整列表（`normalizeModels` 会把 `defaultModel` / `fastModel` 自动补进去）。OpenCode 用 `providers.agenthub.models` + 顶层 `model` / `small_model`，Pi 用 `models[]`，Codex 用 `model_catalog_json`。只写 `defaultModel` 会让快速模型和额外模型在 T3 里根本不出现。
 - **视觉能力按模型声明**：勾选“视觉”时写 OpenCode `capabilities.input = ["text","image"]`、Pi `input = ["text","image"]`、Codex `input_modalities = ["text","image"]`。不勾选就不写，按纯文本处理；不要假设 agent 会自己探测网关模型的图片能力。Claude Code 没有对应配置项。
 - **思考等级按模型声明**：每个模型条目可以填写 `efforts[]`（后台 UI 里是逗号分隔的“思考等级”），不同模型可以完全不同。勾选“推理”但没有填等级时，各 agent 使用自己的默认能力；填写后按 agent 白名单过滤，未识别的等级会忽略并给出警告。

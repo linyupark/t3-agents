@@ -5,6 +5,32 @@
 
 ## 2026-12-03
 
+### 修复 ZCode / dsh 在 T3 里看不到、dsh 模型不生效
+
+- **dsh 补丁写错插件实例**：旧实现 `insert` 一个新的 `@deepseek-ai/dsh-llm-pi-ai`，
+  但 acp profile 已由 `dsh-base` 加载同一个插件，启动报
+  `configurable provider "amazon-bedrock" is already declared`，agenthub route
+  根本没注册，T3 里看不到配置的模型。改为 patch 已有的 `id: llm-pi-ai` 条目，
+  写入 `providers.agenthub`；补丁的 config 是整体替换，所以先合并用户在同一文件里
+  对 `llm-pi-ai` 写的普通对象配置，遇到 `!!js` 表达式跳过并警告。旧版
+  `agenthub-hub-models` / `agenthub-key-env` insert 行会在升级时清掉。分配时还会把
+  `acp` / `agent-default-model` 的默认 provider/model 指到 agenthub 的 `defaultModel`，
+  否则新会话默认使用没有 `DEEPSEEK_API_KEY` 的 `deepseek-official`。
+- **清理逻辑误删 MCP**：旧代码按 `agenthub-` 前缀删 dsh 补丁行，会把
+  `agenthub-cdp-mcp` 一起删掉；现在只认两个旧模型 id，MCP 行保留。
+- **T3 provider 自动注册**：新增 `admin/lib/t3-providers.js`，在 `applyModels()`
+  里按分配写入 T3 `providerInstances`：`agentHubZcode`（`zcode-agent-acp`）和
+  `agentHubDsh`（`dsh --profile acp`）。取消分配只删 hub 创建的 instance；
+  用户手工加的同类本地 ACP provider 不重复创建。T3 会在下次 provider 状态刷新时
+  读取（实测无需重启，缓存里约 20 秒出现）。
+- **验证**：隔离 HOME 跑 applyModelConfig / applyT3AcpProviders 全生命周期
+  （用户 provider 合并、旧 insert 清理、MCP 行保留、幂等、取消分配）；
+  dsh ACP initialize/session-new 无警告，模型列表包含 agenthub 的 4 个模型；
+  zcode ACP session 返回 GLM-5.4 / GLM-5.3 / GLM-5.3-Flash。
+- **注意**：ZCode 只能用 Z.ai 官方端点。把第三方网关配置分配给 zcode 时后台只会
+  写它的 API key；key 在 Z.ai 端点无效就会认证失败。需要单独建一个
+  Z.ai / BigModel 配置分配给 zcode。
+
 ### 新增 DeepSeek Harness（dsh）支持
 
 - **选型**：容器里的 DeepSeek 用官方 npm 包 [`@deepseek-ai/dsh`](https://www.npmjs.com/package/@deepseek-ai/dsh)
@@ -22,6 +48,7 @@
   `$DSH_HOME/profiles/acp/cordis.patch.yml`（挂载为 `CONFIG_DIR/dsh`）：一条 insert
   放 pi-ai route（`apiKeyEnv: AGENT_HUB_DSH_KEY` + 协议 `openai-completions` /
   `openai-responses` / `anthropic-messages` + 模型 + `reasoningEfforts` 等级映射）。
+  **（此写法会重复注册 pi-ai 插件，已被上方 2026-12-03 的修复条目取代，不要照抄。）**
   **key 不落盘**，与 Codex 同模式经 supervisor 的 process.env 注入
   （`AGENT_HUB_DSH_KEY` 加入 MANAGED_ENV）；`server.js` 把 Codex key 变化逻辑推广为
   envKeysChanged（codex+dsh），换 key 触发 T3/Multica 重启。

@@ -15,6 +15,7 @@ import {
 import { ANTHROPIC_PROXY_PATH, AnthropicProxy } from './lib/anthropic-proxy.js';
 import { applyModelConfig, normalizeModels, redactModels } from './lib/models.js';
 import { applyT3ClaudeModels } from './lib/t3-models.js';
+import { applyT3AcpProviders } from './lib/t3-providers.js';
 import * as multica from './lib/multica.js';
 import { ManagedProcess } from './lib/procs.js';
 import {
@@ -110,6 +111,16 @@ async function applyModels() {
     if (t3Models.warning) result.warnings.push(t3Models.warning);
   } catch (err) {
     result.warnings.push(`写入 T3 的 Claude 模型列表失败: ${err.message}`);
+  }
+  // ZCode / DeepSeek Harness 没有内置驱动，需要把 Local ACP provider 写进 T3 设置。
+  try {
+    const t3Providers = applyT3AcpProviders(settings.models);
+    if (Array.isArray(t3Providers.warnings)) result.warnings.push(...t3Providers.warnings);
+    if (t3Providers.written) {
+      result.written.push(`${t3Providers.file} (${t3Providers.instances.join(', ')})`);
+    }
+  } catch (err) {
+    result.warnings.push(`写入 T3 的 ZCode / DeepSeek provider 失败: ${err.message}`);
   }
   for (const warning of result.warnings || []) adminLog(`[models] ${warning}`);
   return result;

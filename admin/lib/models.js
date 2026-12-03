@@ -7,11 +7,22 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { ANTHROPIC_PROXY_URL, resolveAnthropicBase } from './anthropic-proxy.js';
 import { readJson, writeFileAtomic, writeJson } from './store.js';
 
-// dsh 的 cordis.patch.yml 里 agenthub 行的 id（补丁重放按 id 寻址，重复 insert
-// 会覆盖旧行的语义见下）；写入前按 id 整体替换，保证幂等。
+// dsh 的 cordis.patch.yml 里 agenthub 行按 id 寻址；写入前整体替换，保证幂等。
+// 注意：pi-ai 插件在 acp profile 里已经由 dsh-base 加载（id = llm-pi-ai）。
+// 再 insert 一个同名插件会让它的内置 provider（amazon-bedrock 等）重复注册，
+// 启动时报 “configurable provider "amazon-bedrock" is already declared”，
+// agenthub 的模型也不会出现。正确做法是 patch 已有的 llm-pi-ai 条目。
 export const DSH_PATCH_FILE = '~/.dsh/profiles/acp/cordis.patch.yml';
-const DSH_AGENTHUB_PROVIDER_ID = 'agenthub-hub-models';
-const DSH_AGENTHUB_KEY_ID = 'agenthub-key-env';
+const DSH_PI_AI_ID = 'llm-pi-ai';
+// dsh 的 ACP app / agent 默认模型条目；分配网关时把默认模型指到 agenthub，
+// 避免新会话默认用没有 key 的 deepseek-official。
+const DSH_DEFAULT_MODEL_IDS = ['acp', 'agent-default-model'];
+const DSH_AGENTHUB_PROVIDER = 'agenthub';
+const DSH_AGENTHUB_KEY_ENV = 'AGENT_HUB_DSH_KEY';
+// 旧版本（0.2.0 之前）写进补丁的 insert 行 id；升级时一并清掉。
+// 只认这两个模型行，不能用 agenthub- 前缀：browser.js 的 MCP 行
+// agenthub-cdp-mcp 也在同一个文件里，不能被模型配置误删。
+const LEGACY_DSH_ROW_IDS = new Set(['agenthub-hub-models', 'agenthub-key-env']);
 
 // dsh 的 pi-ai provider 协议名（docs/user/guide/providers.md 的取值）。
 function dshProtocol(profile) {
@@ -28,31 +39,103 @@ function readDshPatch(file) {
   return Array.isArray(doc) ? doc : [];
 }
 
-// 找出 agenthub 管理的 insert 行（按我们的固定 id 识别，不碰用户自己的行）。
-function dshPatchAgentHubRows(doc) {
-  return doc.filter(
-    (entry) =>
-      entry &&
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+// 旧版本把 agenthub 的模型写成 `insert` 一个新插件实例。这个写法会让
+// pi-ai 的内置 provider 重复注册，必须在升级时清掉。
+function isLegacyDshHubRow(entry) {
+  return Boolean(
+    entry &&
       typeof entry === 'object' &&
-      entry.insert &&
       Array.isArray(entry.insert) &&
       entry.insert.some(
-        (row) => row && typeof row === 'object' && String(row.id || '').startsWith('agenthub-'),
+        (row) =>
+          row &&
+          typeof row === 'object' &&
+          LEGACY_DSH_ROW_IDS.has(String(row.id || '')),
       ),
   );
+}
+
+// 新版 agenthub 行：直接 patch 已有的 llm-pi-ai 条目。
+function isDshHubRow(entry) {
+  if (isLegacyDshHubRow(entry)) return true;
+  if (!entry || typeof entry !== 'object' || entry.insert) return false;
+  if (DSH_DEFAULT_MODEL_IDS.includes(entry.id)) {
+    return isPlainObject(entry.config) && entry.config.provider === DSH_AGENTHUB_PROVIDER;
+  }
+  if (entry.id !== DSH_PI_AI_ID) return false;
+  const providers = entry.config?.providers;
+  return (
+    isPlainObject(providers) &&
+    isPlainObject(providers[DSH_AGENTHUB_PROVIDER]) &&
+    providers[DSH_AGENTHUB_PROVIDER].apiKeyEnv === DSH_AGENTHUB_KEY_ENV
+  );
+}
+
+// 找出 agenthub 管理的行（按我们的固定特征识别，不碰用户自己的行）。
+function dshPatchAgentHubRows(doc) {
+  return doc.filter(isDshHubRow);
 }
 
 function dshPatchHasAgentHub(file) {
   return dshPatchAgentHubRows(readDshPatch(file)).length > 0;
 }
 
-// 把 hub 分配的模型写进 dsh 的 acp profile 补丁：一条 insert 里放 pi-ai 的
-// provider route（baseUrl/协议/模型/思考等级）和 key 环境变量声明。
-// 补丁文件整个由 hub 管理（先清掉旧 agenthub 行再追加），用户手写的其他行保留。
+// 把 hub 分配的模型写进 dsh 的 acp profile 补丁：patch 已有的 llm-pi-ai
+// 条目，在 providers 里加入 agenthub（baseUrl/协议/模型/思考等级）。
+// 补丁的 config 是整体替换而不是深合并，所以要先把用户在同一文件里
+// patch 过的 llm-pi-ai 普通对象配置合并进来，避免清掉用户的 provider。
+// 用户手写的其它行保留。
 function writeDshPatch(file, profile, warnings) {
-  const doc = readDshPatch(file).filter(
-    (entry) => !dshPatchAgentHubRows([entry]).length,
-  );
+  const doc = readDshPatch(file).filter((entry) => !isDshHubRow(entry));
+
+  const baseConfig = {};
+  const userProviders = {};
+  const userDefaultConfigs = new Map(DSH_DEFAULT_MODEL_IDS.map((id) => [id, {}]));
+  const unmergeableDefaults = new Set();
+  let unmergeableHub = false;
+  for (const entry of doc) {
+    if (!entry || typeof entry !== 'object' || entry.insert) continue;
+    if (DSH_DEFAULT_MODEL_IDS.includes(entry.id)) {
+      if (entry.config === undefined || entry.config === null) continue;
+      if (!isPlainObject(entry.config)) {
+        unmergeableDefaults.add(entry.id);
+        continue;
+      }
+      Object.assign(userDefaultConfigs.get(entry.id), entry.config);
+      continue;
+    }
+    if (entry.id !== DSH_PI_AI_ID) continue;
+    if (entry.config === undefined || entry.config === null) continue;
+    if (!isPlainObject(entry.config)) {
+      // !!js 表达式或其它非普通对象无法安全合并。
+      unmergeableHub = true;
+      continue;
+    }
+    for (const [key, value] of Object.entries(entry.config)) {
+      if (key === 'providers') {
+        if (isPlainObject(value)) Object.assign(userProviders, value);
+        else if (value !== undefined && value !== null) unmergeableHub = true;
+      } else {
+        baseConfig[key] = value;
+      }
+    }
+  }
+
+  if (unmergeableHub) {
+    warnings.push(
+      'DeepSeek (dsh)：cordis.patch.yml 里的 llm-pi-ai 配置包含表达式或非对象，无法安全合并；本次没有写入 agenthub provider。请把那部分改成普通 YAML 对象，或手动在 providers 里加入 agenthub。',
+    );
+    return false;
+  }
+  for (const id of unmergeableDefaults) {
+    warnings.push(
+      `DeepSeek (dsh)：cordis.patch.yml 里的 ${id} 配置包含表达式或非对象，无法安全合并；本次保留它的默认模型，没有改指 agenthub。`,
+    );
+  }
 
   const models = modelEntries(profile).map((model) => {
     const entry = {
@@ -68,36 +151,44 @@ function writeDshPatch(file, profile, warnings) {
   });
 
   doc.push({
-    insert: [
-      {
-        id: DSH_AGENTHUB_PROVIDER_ID,
-        name: '@deepseek-ai/dsh-llm-pi-ai',
-        config: {
-          providers: {
-            agenthub: {
-              displayName: profile.name,
-              apiKeyEnv: 'AGENT_HUB_DSH_KEY',
-              api: dshProtocol(profile),
-              baseURL: profile.protocol === 'anthropic'
-                ? resolveAnthropicBase(profile)
-                : profile.baseUrl,
-              models,
-            },
-          },
+    id: DSH_PI_AI_ID,
+    config: {
+      ...baseConfig,
+      providers: {
+        ...userProviders,
+        [DSH_AGENTHUB_PROVIDER]: {
+          displayName: profile.name,
+          apiKeyEnv: DSH_AGENTHUB_KEY_ENV,
+          api: dshProtocol(profile),
+          baseURL: profile.protocol === 'anthropic'
+            ? resolveAnthropicBase(profile)
+            : profile.baseUrl,
+          models,
         },
       },
-      {
-        // key 只经环境变量注入，不在补丁里落盘；这行给 Settings 页一个
-        // 声明位（credentials 引用按 env 名解析）。
-        id: DSH_AGENTHUB_KEY_ID,
-        name: '@deepseek-ai/dsh-credentials-env',
-        disabled: true,
-      },
-    ],
+    },
   });
 
+  // 把 ACP app 和 agent 的默认模型指到 agenthub，避免新会话默认使用
+  // 没有 DEEPSEEK_API_KEY 的 deepseek-official。用户在同文件里写的其它字段保留。
+  const defaultModel = profile.defaultModel;
+  if (defaultModel) {
+    for (const id of DSH_DEFAULT_MODEL_IDS) {
+      if (unmergeableDefaults.has(id)) continue;
+      doc.push({
+        id,
+        config: {
+          ...userDefaultConfigs.get(id),
+          provider: DSH_AGENTHUB_PROVIDER,
+          model: defaultModel,
+        },
+      });
+    }
+  }
+
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  writeFileAtomic(file, `${stringifyYaml(doc)}\n`, 0o600);
+  writeFileAtomic(file, `${stringifyYaml(doc, { aliasDuplicateObjects: false })}\n`, 0o600);
+  return true;
 }
 
 export const AGENT_KEYS = ['claude', 'codex', 'opencode', 'pi', 'zcode', 'dsh'];
@@ -684,11 +775,9 @@ export function applyModelConfig(models) {
     const profile = assigned('zcode');
 
     if (profile) {
-      if (profile.protocol === 'anthropic' || profile.openaiApi === 'responses') {
-        warnings.push(
-          'ZCode (zcode-agent) 只能使用 Z.ai 官方端点的 GLM 系列模型；baseUrl 与模型列表不会生效，仅写入 API Key。Chat Completions 网关的 key 也要能在 Z.ai 端点使用。',
-        );
-      }
+      warnings.push(
+        'ZCode (zcode-agent) 只能使用 Z.ai 官方端点的 GLM 系列模型：baseUrl 与模型列表不会生效，只会写入所选配置的 API Key。key 必须是可用的 Z.ai / BigModel key，否则 ZCode 虽然能显示模型，调用会认证失败。',
+      );
       doc.apiKey = profile.apiKey;
       doc.__agentHub = { ...(doc.__agentHub || {}), zcodeProfile: profile.id };
       writeJson(file, doc, 0o600);
@@ -714,9 +803,10 @@ export function applyModelConfig(models) {
     const profile = assigned('dsh');
 
     if (profile) {
-      writeDshPatch(file, profile, warnings);
-      written.push('~/.dsh/profiles/acp/cordis.patch.yml');
-      env.AGENT_HUB_DSH_KEY = profile.apiKey;
+      if (writeDshPatch(file, profile, warnings)) {
+        written.push('~/.dsh/profiles/acp/cordis.patch.yml');
+        env.AGENT_HUB_DSH_KEY = profile.apiKey;
+      }
     } else if (fs.existsSync(file) && dshPatchHasAgentHub(file)) {
       // 只清 agenthub 行，用户自己的行保留；清空后文件才删除。
       const remaining = readDshPatch(file).filter(
@@ -724,7 +814,7 @@ export function applyModelConfig(models) {
       );
       if (remaining.length) {
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        writeFileAtomic(file, `${stringifyYaml(remaining)}\n`, 0o600);
+        writeFileAtomic(file, `${stringifyYaml(remaining, { aliasDuplicateObjects: false })}\n`, 0o600);
       } else {
         fs.rmSync(file, { force: true });
       }
