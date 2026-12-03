@@ -52,6 +52,7 @@ mkdir -p \
   "$CONFIG_DIR"/codex "$CONFIG_DIR"/claude "$CONFIG_DIR"/opencode \
   "$CONFIG_DIR"/pi "$CONFIG_DIR"/gemini "$CONFIG_DIR"/t3 \
   "$CONFIG_DIR"/zcode "$CONFIG_DIR"/zcode-agent \
+  "$CONFIG_DIR"/dsh \
   "$CONFIG_DIR"/multica "$CONFIG_DIR"/admin "$CONFIG_DIR"/logs \
   "$CONFIG_DIR"/ssh "$CONFIG_DIR"/git "$CONFIG_DIR"/cache "$CONFIG_DIR"/npm \
   "$CONFIG_DIR"/claude/skills "$CONFIG_DIR"/codex/skills \

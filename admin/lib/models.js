@@ -3,10 +3,104 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { ANTHROPIC_PROXY_URL, resolveAnthropicBase } from './anthropic-proxy.js';
 import { readJson, writeFileAtomic, writeJson } from './store.js';
 
-export const AGENT_KEYS = ['claude', 'codex', 'opencode', 'pi', 'zcode'];
+// dsh 的 cordis.patch.yml 里 agenthub 行的 id（补丁重放按 id 寻址，重复 insert
+// 会覆盖旧行的语义见下）；写入前按 id 整体替换，保证幂等。
+export const DSH_PATCH_FILE = '~/.dsh/profiles/acp/cordis.patch.yml';
+const DSH_AGENTHUB_PROVIDER_ID = 'agenthub-hub-models';
+const DSH_AGENTHUB_KEY_ID = 'agenthub-key-env';
+
+// dsh 的 pi-ai provider 协议名（docs/user/guide/providers.md 的取值）。
+function dshProtocol(profile) {
+  if (profile.protocol === 'anthropic') return 'anthropic-messages';
+  return profile.openaiApi === 'chat' ? 'openai-completions' : 'openai-responses';
+}
+
+// 读 cordis.patch.yml 为条目数组；文件不存在或为空时返回 []。
+function readDshPatch(file) {
+  if (!fs.existsSync(file)) return [];
+  const text = fs.readFileSync(file, 'utf8').trim();
+  if (!text) return [];
+  const doc = parseYaml(text);
+  return Array.isArray(doc) ? doc : [];
+}
+
+// 找出 agenthub 管理的 insert 行（按我们的固定 id 识别，不碰用户自己的行）。
+function dshPatchAgentHubRows(doc) {
+  return doc.filter(
+    (entry) =>
+      entry &&
+      typeof entry === 'object' &&
+      entry.insert &&
+      Array.isArray(entry.insert) &&
+      entry.insert.some(
+        (row) => row && typeof row === 'object' && String(row.id || '').startsWith('agenthub-'),
+      ),
+  );
+}
+
+function dshPatchHasAgentHub(file) {
+  return dshPatchAgentHubRows(readDshPatch(file)).length > 0;
+}
+
+// 把 hub 分配的模型写进 dsh 的 acp profile 补丁：一条 insert 里放 pi-ai 的
+// provider route（baseUrl/协议/模型/思考等级）和 key 环境变量声明。
+// 补丁文件整个由 hub 管理（先清掉旧 agenthub 行再追加），用户手写的其他行保留。
+function writeDshPatch(file, profile, warnings) {
+  const doc = readDshPatch(file).filter(
+    (entry) => !dshPatchAgentHubRows([entry]).length,
+  );
+
+  const models = modelEntries(profile).map((model) => {
+    const entry = {
+      id: model.id,
+      ...(model.name ? { displayName: model.name } : {}),
+    };
+    // pi-ai 的思考等级声明：reasoningEfforts 把 level 映射到发网关的 API 值。
+    const efforts = filterEfforts(model, DSH_THINKING_LEVELS, 'DeepSeek (dsh)', warnings);
+    if (efforts && efforts.length) {
+      entry.reasoningEfforts = Object.fromEntries(efforts.map((effort) => [effort, effort]));
+    }
+    return entry;
+  });
+
+  doc.push({
+    insert: [
+      {
+        id: DSH_AGENTHUB_PROVIDER_ID,
+        name: '@deepseek-ai/dsh-llm-pi-ai',
+        config: {
+          providers: {
+            agenthub: {
+              displayName: profile.name,
+              apiKeyEnv: 'AGENT_HUB_DSH_KEY',
+              api: dshProtocol(profile),
+              baseURL: profile.protocol === 'anthropic'
+                ? resolveAnthropicBase(profile)
+                : profile.baseUrl,
+              models,
+            },
+          },
+        },
+      },
+      {
+        // key 只经环境变量注入，不在补丁里落盘；这行给 Settings 页一个
+        // 声明位（credentials 引用按 env 名解析）。
+        id: DSH_AGENTHUB_KEY_ID,
+        name: '@deepseek-ai/dsh-credentials-env',
+        disabled: true,
+      },
+    ],
+  });
+
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  writeFileAtomic(file, `${stringifyYaml(doc)}\n`, 0o600);
+}
+
+export const AGENT_KEYS = ['claude', 'codex', 'opencode', 'pi', 'zcode', 'dsh'];
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const MODEL_RE = /^[A-Za-z0-9._:/@+-]{1,160}$/;
@@ -16,8 +110,11 @@ const MAX_EFFORT_LENGTH = 32;
 
 // 各 agent 真正能表达的思考等级；配置里可以写任意值，但写入前按白名单过滤。
 // OpenCode 的 variant id 不受这个限制（由 OpenCode 自己解释）。
+// dsh 的 pi-ai 自定义模型可以声明任意等级映射（reasoningEfforts 的 key 就是
+// 菜单项），这里只约束 key 的书写格式；api 值与 key 相同。
 export const PI_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 export const CODEX_REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+export const DSH_THINKING_LEVELS = ['off', 'low', 'medium', 'high', 'max'];
 
 function fail(message) {
   throw new Error(message);
@@ -605,6 +702,36 @@ export function applyModelConfig(models) {
     }
   } catch (err) {
     warnings.push(`写入 ZCode 配置失败: ${err.message}`);
+  }
+
+  // ---------- DeepSeek Harness (dsh) ----------
+  // dsh 官方 API 的 key 走 DEEPSEEK_API_KEY 环境变量（api-key provider 默认读取）；
+  // 第三方网关走 `llm-pi-ai` 的 provider route，写在 $DSH_HOME/profiles/acp/cordis.patch.yml。
+  // 两种情况 key 都经 supervisor 的 process.env 注入（AGENT_HUB_DSH_KEY），不落盘。
+  // 补丁文件由 writeDshPatch 生成（YAML），取消分配时移除 agenthub 行。
+  try {
+    const file = path.join(os.homedir(), '.dsh', 'profiles', 'acp', 'cordis.patch.yml');
+    const profile = assigned('dsh');
+
+    if (profile) {
+      writeDshPatch(file, profile, warnings);
+      written.push('~/.dsh/profiles/acp/cordis.patch.yml');
+      env.AGENT_HUB_DSH_KEY = profile.apiKey;
+    } else if (fs.existsSync(file) && dshPatchHasAgentHub(file)) {
+      // 只清 agenthub 行，用户自己的行保留；清空后文件才删除。
+      const remaining = readDshPatch(file).filter(
+        (entry) => !dshPatchAgentHubRows([entry]).length,
+      );
+      if (remaining.length) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        writeFileAtomic(file, `${stringifyYaml(remaining)}\n`, 0o600);
+      } else {
+        fs.rmSync(file, { force: true });
+      }
+      written.push('~/.dsh/profiles/acp/cordis.patch.yml');
+    }
+  } catch (err) {
+    warnings.push(`写入 DeepSeek (dsh) 配置失败: ${err.message}`);
   }
 
   return { warnings, written, env };

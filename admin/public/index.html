@@ -102,7 +102,7 @@
   .model-extras { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
   .model-extras input[type="text"] { flex: 1; min-width: 150px; }
   .hint code { color: var(--text); }
-  .assignments { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 12px 0; }
+  .assignments { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin: 12px 0; }
   .qr { width: 240px; max-width: 100%; background: #fff; border-radius: 10px; padding: 8px; }
   .qr svg { display: block; width: 100%; height: auto; }
   a { color: var(--accent); }
@@ -590,6 +590,7 @@ const AGENT_LABELS = {
   opencode: 'OpenCode',
   pi: 'Pi',
   zcode: 'ZCode',
+  dsh: 'DeepSeek (dsh)',
 };
 
 function renderAssignments() {
@@ -747,7 +748,7 @@ function browserSummary(state) {
   const probe = state.probe || {};
   const mcp = state.mcp || {};
   const t3 = state.t3Browser || {};
-  const names = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', pi: 'Pi', zcode: 'ZCode' };
+  const names = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', pi: 'Pi', zcode: 'ZCode', dsh: 'DeepSeek' };
   const configured = Object.entries(state.agents || {})
     .filter(([, value]) => value)
     .map(([key]) => names[key] || key);

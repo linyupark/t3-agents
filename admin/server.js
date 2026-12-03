@@ -33,7 +33,7 @@ const T3_PORT = String(process.env.T3_PORT || '3773');
 const T3_BIND = process.env.T3_BIND || '0.0.0.0';
 const ADMIN_PORT = Number(process.env.ADMIN_PORT || '3774');
 const ADMIN_BIND = process.env.ADMIN_BIND || '0.0.0.0';
-const MANAGED_ENV = ['AGENT_HUB_CODEX_KEY'];
+const MANAGED_ENV = ['AGENT_HUB_CODEX_KEY', 'AGENT_HUB_DSH_KEY'];
 
 ensureDir(DATA_DIR, 0o700);
 ensureDir(LOG_DIR, 0o755);
@@ -370,29 +370,39 @@ app.put('/api/models', async (c) => {
   try {
     const body = await c.req.json();
     const previousModels = settings.models;
-    const previousCodexId = previousModels?.assignments?.codex || null;
-    const previousCodexKey =
-      (previousModels?.profiles || []).find((profile) => profile.id === previousCodexId)?.apiKey || '';
+    // 环境变量注入 key 的 agent（Codex / dsh）：换 key 必须重启子进程才生效。
+    const previousEnvKeys = Object.fromEntries(
+      Object.entries({
+        codex: previousModels?.assignments?.codex || null,
+        dsh: previousModels?.assignments?.dsh || null,
+      }).map(([agent, id]) => [
+        agent,
+        (previousModels?.profiles || []).find((profile) => profile.id === id)?.apiKey || '',
+      ]),
+    );
 
     const normalized = normalizeModels(mergeSecrets(body, previousModels));
     settings.models = normalized;
     saveSettings(settings);
 
     const result = await applyModels();
-    const nextCodexKey = result.env.AGENT_HUB_CODEX_KEY || '';
-    const codexKeyChanged = previousCodexKey !== nextCodexKey;
+    const envKeysChanged =
+      Object.entries({
+        codex: result.env.AGENT_HUB_CODEX_KEY || '',
+        dsh: result.env.AGENT_HUB_DSH_KEY || '',
+      }).some(([agent, key]) => key !== (previousEnvKeys[agent] || ''));
     const modelsChanged = modelsSignature(previousModels) !== modelsSignature(normalized);
 
-    // Codex 的 key 走环境变量，只能靠重启子进程生效；
+    // Codex / dsh 的 key 走环境变量，只能靠重启子进程生效；
     // OpenCode / Pi / Claude 的模型列表在 T3 启动时读取，配置变了也要重启才能刷新。
     let restarted = false;
     let ready = false;
-    if ((codexKeyChanged || modelsChanged) && t3.isRunning()) {
+    if ((envKeysChanged || modelsChanged) && t3.isRunning()) {
       await t3.restart();
       ready = await waitForT3Ready();
       restarted = true;
     }
-    if (codexKeyChanged && multicaProc.isRunning()) {
+    if (envKeysChanged && multicaProc.isRunning()) {
       await multicaProc.restart();
       restarted = true;
     }

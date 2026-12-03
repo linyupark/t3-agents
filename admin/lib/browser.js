@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { updateAgent } from './agents.js';
 import { DEFAULT_CDP_URL, writeJson } from './store.js';
 
@@ -189,6 +190,15 @@ function zcodeConfigFile() {
   return path.join(os.homedir(), '.zcode', 'cli', 'config.json');
 }
 
+// dsh 的 ACP profile 补丁：MCP 用 `dsh-mcp-client` 的 insert 行表达
+// （transport stdio + serverName/command/args），与 models.js 写的模型
+// provider 行同文件共存（各自用固定 id，写入前只清自己的行）。
+function dshPatchFile() {
+  return path.join(os.homedir(), '.dsh', 'profiles', 'acp', 'cordis.patch.yml');
+}
+
+const DSH_MCP_ROW_ID = 'agenthub-cdp-mcp';
+
 function readJsonObject(file) {
   if (!fs.existsSync(file)) return {};
   const text = fs.readFileSync(file, 'utf8').trim();
@@ -333,8 +343,83 @@ function removeZcode(removed) {
   removed.push(displayPath(file));
 }
 
+// dsh 的 cordis.patch.yml 是 YAML 条目数组；hub 的 MCP 行在固定 id
+// （DSH_MCP_ROW_ID）的 insert 里，只清自己的行，models.js 写的模型行不受影响。
+// 按 id 判断（不能按对象引用：parse 两次的对象不同）。
+function readDshPatchEntries(file) {
+  if (!fs.existsSync(file)) return [];
+  const text = fs.readFileSync(file, 'utf8').trim();
+  if (!text) return [];
+  const doc = parseYaml(text);
+  return Array.isArray(doc) ? doc : [];
+}
+
+function hasAgentHubMcpRow(doc) {
+  return doc.some(
+    (entry) =>
+      entry &&
+      typeof entry === 'object' &&
+      entry.insert &&
+      Array.isArray(entry.insert) &&
+      entry.insert.some((row) => row?.id === DSH_MCP_ROW_ID),
+  );
+}
+
+function writeDsh(cdpUrl, bin, written) {
+  const file = dshPatchFile();
+  const doc = readDshPatchEntries(file).filter((entry) => !isAgentHubMcpEntry(entry));
+  doc.push({
+    insert: [
+      {
+        id: DSH_MCP_ROW_ID,
+        name: '@deepseek-ai/dsh-mcp-client',
+        config: {
+          serverName: MCP_NAME,
+          transport: 'stdio',
+          command: bin,
+          args: [`--browser-url=${cdpUrl}`],
+          // dsh 的 stdio 桥会剔除 DSH_* 等敏感环境变量，这里无需传密钥。
+          cwd: os.homedir(),
+          // ACP 会话一次只起一个 dsh 进程；MCP 起不来不该拖死整个 agent。
+          failOnStartupError: false,
+        },
+      },
+    ],
+  });
+  writeFileAtomicYaml(file, doc);
+  written.push(displayPath(file));
+}
+
+function isAgentHubMcpEntry(entry) {
+  return Boolean(
+    entry &&
+      typeof entry === 'object' &&
+      entry.insert &&
+      Array.isArray(entry.insert) &&
+      entry.insert.some((row) => row?.id === DSH_MCP_ROW_ID),
+  );
+}
+
+function removeDsh(removed) {
+  const file = dshPatchFile();
+  if (!fs.existsSync(file)) return;
+  const doc = readDshPatchEntries(file);
+  if (!hasAgentHubMcpRow(doc)) return;
+  const remaining = doc.filter((entry) => !isAgentHubMcpEntry(entry));
+  if (remaining.length) writeFileAtomicYaml(file, remaining);
+  else fs.rmSync(file, { force: true });
+  removed.push(displayPath(file));
+}
+
+function writeFileAtomicYaml(file, doc) {
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(tmp, `${stringifyYaml(doc)}\n`, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
 export function configuredAgents() {
-  const result = { claude: false, codex: false, opencode: false, pi: false, zcode: false };
+  const result = { claude: false, codex: false, opencode: false, pi: false, zcode: false, dsh: false };
 
   try {
     result.claude = Boolean(readJsonObject(claudeStateFile()).mcpServers?.[MCP_NAME]);
@@ -366,6 +451,12 @@ export function configuredAgents() {
 
   try {
     result.zcode = Boolean(readJsonObject(zcodeConfigFile()).mcp?.servers?.[MCP_NAME]);
+  } catch {
+    // 配置损坏时按未配置处理
+  }
+
+  try {
+    result.dsh = hasAgentHubMcpRow(readDshPatchEntries(dshPatchFile()));
   } catch {
     // 配置损坏时按未配置处理
   }
@@ -418,6 +509,11 @@ export async function applyBrowserConfig(browser) {
     } catch (err) {
       warnings.push(`清理 ZCode MCP 配置失败: ${err.message}`);
     }
+    try {
+      removeDsh(removed);
+    } catch (err) {
+      warnings.push(`清理 DeepSeek (dsh) MCP 配置失败: ${err.message}`);
+    }
     return { enabled, cdpUrl, written, removed, warnings };
   }
 
@@ -445,6 +541,11 @@ export async function applyBrowserConfig(browser) {
     writeZcode(cdpUrl, bin, written);
   } catch (err) {
     warnings.push(`写入 ZCode MCP 配置失败: ${err.message}`);
+  }
+  try {
+    writeDsh(cdpUrl, bin, written);
+  } catch (err) {
+    warnings.push(`写入 DeepSeek (dsh) MCP 配置失败: ${err.message}`);
   }
 
   return { enabled, cdpUrl, written, removed, warnings };

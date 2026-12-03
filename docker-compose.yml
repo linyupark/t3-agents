@@ -11,6 +11,7 @@ services:
         INSTALL_OPENCODE: "true"
         INSTALL_PI: "true"           # Pi coding agent
         INSTALL_ZCODE: "true"        # ZCode（zcode-agent，GLM 引擎 + ACP）
+        INSTALL_DSH: "true"          # DeepSeek Harness（dsh，官方 ACP）
         INSTALL_MULTICA: "true"      # Multica CLI + daemon
         INSTALL_CDP_MCP: "true"      # chrome-devtools-mcp（统一 CDP）
     # 镜像名与仓库 t3-agents 对齐；容器名 t3code 表示主服务
@@ -40,6 +41,9 @@ services:
       # zcode-agent 的凭据/会话/缓存根在 ~/.zcode-agent
       - ${CONFIG_DIR:-./config}/zcode:/root/.zcode
       - ${CONFIG_DIR:-./config}/zcode-agent:/root/.zcode-agent
+      # DeepSeek Harness（dsh）：$DSH_HOME（profile/凭据/补丁）；挂目录因为
+      # dsh 首次运行会自动初始化 acp profile
+      - ${CONFIG_DIR:-./config}/dsh:/root/.dsh
 
       # Multica CLI 的登录态 / daemon 配置 / 日志
       - ${CONFIG_DIR:-./config}/multica:/root/.multica
@@ -91,6 +95,12 @@ services:
       - GIT_CONFIG_GLOBAL=/root/.config/git/gitconfig
       # root 容器无法启用 Chrome sandbox；T3 内置预览浏览器必须关闭它
       - T3CODE_SERVER_BROWSER_SANDBOX=0
+      # T3 启动前加固（scripts/harden_t3.sh）：默认开启，写 managed policy +
+      # 环境变量双保险，关掉默认开启的遥测并收窄 T3 注入给 agent 的上下文。
+      # 置 0 可整体关闭；BLOCK_INGEST=1 额外用 /etc/hosts 黑洞遥测域名。
+      - T3_HARDENING=${T3_HARDENING:-1}
+      - T3_HARDENING_BLOCK_INGEST=${T3_HARDENING_BLOCK_INGEST:-0}
+      - T3_HARDENING_POLICY_ORG=${T3_HARDENING_POLICY_ORG:-}
       - T3_PORT=${T3_PORT:-3773}
       - T3_BIND=${T3_BIND:-0.0.0.0}
       - ADMIN_PORT=${ADMIN_PORT:-3774}

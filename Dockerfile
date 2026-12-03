@@ -24,6 +24,7 @@ ARG INSTALL_CODEX=true
 ARG INSTALL_OPENCODE=true
 ARG INSTALL_PI=true
 ARG INSTALL_ZCODE=true
+ARG INSTALL_DSH=true
 ARG INSTALL_MULTICA=true
 ARG INSTALL_CDP_MCP=true
 
@@ -50,6 +51,10 @@ RUN if [ "$INSTALL_PI" = "true" ]; then npm install -g --prefix /opt/agents --no
 # 引擎要求 Node >= 22.13（镜像 node:24 满足）；仅支持 Linux/macOS
 RUN if [ "$INSTALL_ZCODE" = "true" ]; then npm install -g --prefix /opt/agents --no-fund --no-audit zcode-agent; fi
 
+# DeepSeek Harness（dsh）：DeepSeek 官方 agent harness，`dsh --profile acp` 暴露
+# ACP 接口；要求 Node >= 24.9（镜像 node:24 满足）。
+RUN if [ "$INSTALL_DSH" = "true" ]; then npm install -g --prefix /opt/agents --no-fund --no-audit @deepseek-ai/dsh; fi
+
 # Chrome DevTools MCP：连接外部 Chrome CDP，供各 agent 统一使用
 # 装到镜像自带的 /usr/local，避免老 agent_npm 卷里没有它；后台更新时会装进持久卷并优先使用
 RUN if [ "$INSTALL_CDP_MCP" = "true" ]; then npm install -g --no-fund --no-audit chrome-devtools-mcp; fi
@@ -68,7 +73,9 @@ COPY admin/lib ./lib
 COPY admin/public ./public
 
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+# T3 启动前加固脚本（关遥测、收窄 agent 上下文注入），由 entrypoint.sh 调用
+COPY scripts/harden_t3.sh /opt/agent-hub/harden_t3.sh
+RUN chmod +x /entrypoint.sh /opt/agent-hub/harden_t3.sh
 
 WORKDIR /workspace
 

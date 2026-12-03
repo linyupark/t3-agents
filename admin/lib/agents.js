@@ -28,6 +28,16 @@ export const AGENTS = [
     npm: true,
   },
   {
+    // DeepSeek Harness（dsh）：DeepSeek 官方的 agent harness，`dsh --profile acp`
+    // 暴露标准 ACP 接口（T3 以 Local ACP command 接入，T3 官方文档即以 dsh 为例）。
+    // 要求 Node >= 24.9。官方 API 用 DEEPSEEK_API_KEY；模型列表自动从 DeepSeek API 拉取。
+    key: 'dsh',
+    name: 'DeepSeek (dsh)',
+    pkg: '@deepseek-ai/dsh',
+    bin: 'dsh',
+    npm: true,
+  },
+  {
     key: 'cdp',
     name: 'Chrome DevTools MCP',
     pkg: 'chrome-devtools-mcp',

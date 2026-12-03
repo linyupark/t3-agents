@@ -4,7 +4,7 @@
 
 ## 项目是什么
 
-T3 Code Agent Hub：在单个 Docker 容器里运行 T3 Code 控制面、多个 agent CLI（Claude Code / Codex / OpenCode / Pi / ZCode）和可选的 Multica runtime，并附带一个无构建步骤的 Hono 管理后台。
+T3 Code Agent Hub：在单个 Docker 容器里运行 T3 Code 控制面、多个 agent CLI（Claude Code / Codex / OpenCode / Pi / ZCode / DeepSeek dsh）和可选的 Multica runtime，并附带一个无构建步骤的 Hono 管理后台。
 
 - 仓库：<https://github.com/linyupark/t3-agents>
 - 基础镜像：`node:24-bookworm-slim`
@@ -18,7 +18,8 @@ T3 Code Agent Hub：在单个 Docker 容器里运行 T3 Code 控制面、多个 
 |---|---|
 | `Dockerfile` | 安装系统依赖、agent CLI、`chrome-devtools-mcp`、后台依赖；创建 `/etc/gitconfig` |
 | `docker-compose.yml` | 单服务定义、持久化挂载、环境变量、`shm_size`；宿主机路径和端口通过 `${VAR}` 从 `.env` 读取 |
-| `entrypoint.sh` | 准备目录/权限/Claude 状态，然后 `exec node /opt/agent-hub/server.js` |
+| `entrypoint.sh` | 准备目录/权限/Claude 状态，source 加固脚本，然后 `exec node /opt/agent-hub/server.js` |
+| `scripts/harden_t3.sh` | T3 启动前加固：写 managed policy（关遥测/更新、锁 agent 反馈与浏览器/设备指令）、设 `DO_NOT_TRACK` 等环境变量、删匿名 ID；`T3_HARDENING=0` 可整体关闭 |
 | `init.sh` | 宿主机初始化：建目录、生成 `.env` 的 `ADMIN_TOKEN`、迁移旧 Claude 状态、修复 gitconfig 路径 |
 | `admin/server.js` | Hono 后台路由 + 子进程 supervisor（T3、Multica） |
 | `admin/lib/store.js` | 设置读写、原子写入、Basic Auth token |
@@ -40,13 +41,14 @@ T3 Code Agent Hub：在单个 Docker 容器里运行 T3 Code 控制面、多个 
 - `CONFIG_DIR/claude/.claude.json`：Claude 全局状态（`CLAUDE_CONFIG_DIR=/root/.claude`）
 - `CONFIG_DIR/zcode/cli/config.json`：ZCode 运行配置（MCP 等），zcode-agent 会读取
 - `CONFIG_DIR/zcode-agent/`：zcode-agent 凭据（`credentials.json`，0600）、会话与缓存
+- `CONFIG_DIR/dsh/`：DeepSeek Harness 的 `$DSH_HOME`（acp profile、cordis.patch.yml、凭据；`models.js`/`browser.js` 只写 `profiles/acp/cordis.patch.yml`，key 走环境变量不落盘）
 - `CONFIG_DIR/git/gitconfig`：git 全局配置（`GIT_CONFIG_GLOBAL`）
 - `CONFIG_DIR/logs/{t3,multica,admin}.log`
 - `WORKSPACE_DIR/`：agent 工作区，`/workspace` 挂载点
 
 ## 启动链路
 
-1. `entrypoint.sh`：建目录、修复权限、确保 `.claude.json` 和 gitconfig 存在；把 `/root/.claude-local-skills`（Claude 专有）和 `/root/.agents/skills`（共享）用符号链接合并到 `/root/.claude/skills`（tmpfs），再 `exec node /opt/agent-hub/server.js`。
+1. `entrypoint.sh`：建目录、修复权限、确保 `.claude.json` 和 gitconfig 存在；把 `/root/.claude-local-skills`（Claude 专有）和 `/root/.agents/skills`（共享）用符号链接合并到 `/root/.claude/skills`（tmpfs）；source `/opt/agent-hub/harden_t3.sh` 做 T3 加固（写 `/etc/t3code/policy.json`、export `DO_NOT_TRACK=1` 等，`T3_HARDENING=0` 关闭），再 `exec node /opt/agent-hub/server.js`。
 2. `server.js`：
    - `loadSettings()` 读取 `DATA_DIR/settings.json`；
    - `applyModelConfig()` 写入各 agent 模型配置，并把 Codex key 放进 `AGENT_HUB_CODEX_KEY`；
@@ -85,7 +87,8 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
   - OpenCode：`~/.config/opencode/opencode.json` 的 `mcp.servers.agenthub-cdp`
   - Pi：`~/.pi/agent/mcp.json` 的 `mcpServers.agenthub-cdp`
   - ZCode：`~/.zcode/cli/config.json` 的 `mcp.servers.agenthub-cdp`（zcode-agent run/task 默认继承这里的 MCP；ACP 会话的 MCP 由 T3 经协议传入）
-- 清理时只删 `agenthub-cdp`，绝不能动用户已有的其他 MCP 条目。
+  - DeepSeek (dsh)：`~/.dsh/profiles/acp/cordis.patch.yml` 的 `dsh-mcp-client` insert 行（`serverName: agenthub-cdp`、`transport: stdio`、`failOnStartupError: false`）；与 `models.js` 写的模型 provider 行同文件共存，各自只清自己固定 id 的行
+- 清理时只删 `agenthub-cdp`，绝不能动用户已有的其他 MCP 条目。dsh 补丁里按固定 id（`agenthub-cdp-mcp` / `agenthub-hub-models`）识别 hub 写的行；**不能按对象引用过滤**（parse 两次的对象不同），也不能删整个文件（用户自定义行会丢）。
 - `chrome-devtools-mcp` 镜像内装在 `/usr/local`；后台更新会装进持久卷 `/opt/agents`，并优先使用卷里的版本。
 - **T3 自带预览浏览器不能接外部 CDP**：它固定启动自己下载的 headless Chrome，用 `--remote-debugging-pipe` 控制。T3 内 agent 用 `preview_*` 工具；外部 CDP 是另一套给 agent 用的工具。
 - root 容器必须保留 `T3CODE_SERVER_BROWSER_SANDBOX=0`，否则 Chrome sandbox 起不来；`shm_size: ${SHM_SIZE:-1g}` 的默认值也不要删。
@@ -100,6 +103,7 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
 - Codex 只支持 OpenAI Responses（`wire_api = "responses"`）。
 - OpenCode / Pi 两种协议都支持。
 - **ZCode（zcode-agent）的模型固定为 Z.ai 官方端点的 GLM 系列**：引擎每次运行把 `~/.zcode` 复制进隔离 HOME 并把 provider 规则裁剪到只剩 `zai-api`（见其 DESIGN §6.2），第三方 baseUrl / 模型列表不生效。分配配置时只写 `~/.zcode-agent/credentials.json`（`{"apiKey": ...}`，等价 `zcode-agent login`，与已有字段共存，`__agentHub.zcodeProfile` 标记 hub 管理），并打警告说明 baseUrl/模型列表不生效；取消分配时只删 hub 写入的 `apiKey` 和标记。T3 通过 Local ACP command（`zcode-agent-acp`）接入，不要尝试写 T3 设置自动注册。
+- **DeepSeek (dsh) 官方 API 与第三方网关是两条路**：官方 API 用 `DEEPSEEK_API_KEY`（api-key provider 默认读取），模型列表自动从 DeepSeek API 拉取；第三方网关走 `llm-pi-ai` 的 provider route，写在 `~/.dsh/profiles/acp/cordis.patch.yml`（`$DSH_HOME` 下）。hub 分配时写 pi-ai route（`apiKeyEnv: AGENT_HUB_DSH_KEY`，key 经 supervisor 的 process.env 注入、不落盘，和 Codex 同模式），env key 变化会触发 T3 重启（`server.js` 与 Codex 一起处理）；取消分配只删 hub 的 insert 行。思考等级写模型的 `reasoningEfforts`（level→API 值映射），dsh 的默认等级是 `off/low/high/max`。dsh 对第三方网关默认不信任 developer 角色（pi-ai 兼容开关），网关报错时优先在 route 的 `compat` 加 `supportsDeveloperRole: false` 和 `maxTokensField: max_tokens`——hub 不代写，留给用户。T3 通过 Local ACP command（`dsh --profile acp`）接入，T3 源码对 dsh 的 ACP probe 有专门的历史隔离处理（`isolateDeepSeekProbeHistory`），命令必须是 `dsh` 或带 `--profile acp`。
 - **默认模型、快速模型和额外模型都要写进模型列表**：配置里的 `models[]` 是完整列表（`normalizeModels` 会把 `defaultModel` / `fastModel` 自动补进去）。OpenCode 用 `providers.agenthub.models` + 顶层 `model` / `small_model`，Pi 用 `models[]`，Codex 用 `model_catalog_json`。只写 `defaultModel` 会让快速模型和额外模型在 T3 里根本不出现。
 - **视觉能力按模型声明**：勾选“视觉”时写 OpenCode `capabilities.input = ["text","image"]`、Pi `input = ["text","image"]`、Codex `input_modalities = ["text","image"]`。不勾选就不写，按纯文本处理；不要假设 agent 会自己探测网关模型的图片能力。Claude Code 没有对应配置项。
 - **思考等级按模型声明**：每个模型条目可以填写 `efforts[]`（后台 UI 里是逗号分隔的“思考等级”），不同模型可以完全不同。勾选“推理”但没有填等级时，各 agent 使用自己的默认能力；填写后按 agent 白名单过滤，未识别的等级会忽略并给出警告。
@@ -140,6 +144,9 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
 | `CDP_URL` | `http://127.0.0.1:16002` | 后台首次启动的默认 CDP 地址；保存过设置后以 `settings.json` 为准 |
 | `SHM_SIZE` / `MEM_LIMIT` | `1g` / `6g` | `/dev/shm` 和容器内存上限 |
 | `ADMIN_TOKEN` | 空 | 留空时由 `init.sh` 生成 |
+| `T3_HARDENING` | `1` | T3 启动前加固开关（`scripts/harden_t3.sh`）；`0` 关闭 |
+| `T3_HARDENING_BLOCK_INGEST` | `0` | `1` 时额外用 `/etc/hosts` 黑洞 `ingest.t3.codes`（policy 失效的最后防线） |
+| `T3_HARDENING_POLICY_ORG` | `Agent Hub local policy` | managed policy 里的组织名（T3 必填字段，UI 显示 "Managed by …"） |
 
 约定：
 
@@ -163,10 +170,25 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
 | ZCode 专有 | `CONFIG_DIR/zcode/skills` | `/root/.zcode-local-skills` → 符号链接进 `/root/.zcode/skills`（tmpfs） | ZCode |
 
 - Codex / OpenCode / Pi 原生同时读取 `~/.agents/skills` 和自己的用户技能目录，不需要额外同步。
+- DeepSeek (dsh) 原生读取 `~/.agents/skills`（user root，`skill-filesystem` 的 `resolveAgentsHome`）和项目的 `.agents/skills`，共享技能自动生效，不需要同步逻辑。
 - Claude 只认 `~/.claude/skills`，所以 compose 把该路径挂成 **tmpfs**，`entrypoint.sh` 里的 `sync_claude_skills()` 把专有技能（优先）和共享技能用符号链接放进去；Claude 官方支持技能目录中的符号链接。
 - ZCode（zcode-agent）读 `~/.zcode/skills`（同样 tmpfs），`entrypoint.sh` 的 `sync_zcode_skills()` 把专有技能（优先）和共享技能用符号链接并入。它的隔离运行会**跟随链接复制**技能内容，链接是安全的。
 - 不要用文件级/嵌套 bind mount 把共享目录直接挂到 `/root/.claude/skills`：那会遮住 `CONFIG_DIR/claude/skills`，并且无法同时表达两层。也不要再让 `init.sh` 把专有技能复制进共享目录。
 - `sync_claude_skills()` 每 30 秒跑一次，新增/删除会同步；但 agent 只在进程/会话启动时扫描技能，必须新开会话（Pi 可 `/reload`）才能看到。
+
+### 9. T3 加固（scripts/harden_t3.sh）
+
+2026-12 对 pingdotgg/t3code 源码（commit e0661db）的审查结论（详细事件清单见 CHANGELOG 当日条目）：
+
+- **遥测默认开启**：PostHog 风格批量 POST 到 `https://ingest.t3.codes/batch/`，安装 ID 存 `~/.t3/userdata/anonymous-id`（随机 UUID 的 SHA-256）。事件只含模型名/驱动/effort/token 计数/平台/WSL 发行版/项目与线程数量等聚合维度，**不含 prompt、代码、路径、git remote**。另有 T3 Connect relay 的 OTLP 链路追踪（发往构建内置端点，错误名/耗时，无地址与堆栈）。
+- **T3 会给每个 agent 会话注入自己的 `t3-code` MCP 服务器**，并追加 runtime/PR 链接/编排指令（ACP agent 的用户 prompt 还会被 `<t3_code_instructions>` 包裹）。没有身份替换、品牌推广或把 T3 仓库文件塞进 prompt；注入代价主要是上下文变长。浏览器指令、设备指令、反馈指令可关；编排指令随 T3 MCP 走，关掉等于放弃委派/PR 功能，加固不碰它。
+- 加固手段（全部是 T3 官方机制，源码出处见脚本头注释）：
+  1. `/etc/t3code/policy.json`（managed policy）：`limits.telemetry=false`、`limits.updates.mode=off`，并锁死 `agentFeedback.mode=off`、`enableAgentBrowserAccess=false`、`enableAgentDeviceAccess=false`（policy 只能关闭能力，不能开启）。
+  2. 环境变量兜底：`DO_NOT_TRACK=1`、`T3CODE_TELEMETRY_ENABLED=false`、`T3CODE_OTEL_SDK_DISABLED=1`；另设 `DSH_TELEMETRY_MODE=DISABLED` 关掉 DeepSeek (dsh) 的 OTel session 上传（官方默认 `FEEDBACK_ONLY`，提交反馈时带上会话上下文，端点 `dsh-otel-collector.deepseeksvc.com`）。
+  3. 每次启动删除 `anonymous-id`（T3 运行时会重新生成）。
+  4. 可选 `T3_HARDENING_BLOCK_INGEST=1` 用 `/etc/hosts` 黑洞遥测域名。
+
+**注意**：T3 对 policy 文件是**未知键拒绝启动**的严格校验（`ManagedPolicyDocument` + `onExcessProperty:"error"`）。升级 t3 版本后如果容器起不来、日志提示 policy 错误，先 `T3_HARDENING=0` 进容器看 `t3 policy check` 的报错，再按新 schema 调整 `scripts/harden_t3.sh`。`settings` 里的键必须是 T3 `ServerSettings` 顶层字段，`limits.updates.mode` 只认 `auto|off`。dsh 的 session-log（官方 API 请求附带会话日志）是给模型请求用的独立通道，不经 `DSH_TELEMETRY_MODE`；官方 API 场景如需关闭，在 `$DSH_HOME/profiles/acp/cordis.patch.yml` 把 `session-log-deepseek` 行 `disabled: true`。
 
 ## 常见改动
 

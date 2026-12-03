@@ -8,7 +8,7 @@ mkdir -p \
   /root/.codex /root/.claude /root/.config/opencode /root/.pi/agent \
   /root/.zcode/cli /root/.zcode-agent \
   /root/.gemini /root/.t3 /root/.multica /root/.agent-hub \
-  /root/.local/bin /var/log/agent-hub \
+  /root/.dsh /root/.local/bin /var/log/agent-hub \
   /root/.agents /workspace/.agents/skills \
   /workspace/.tmp /workspace/.tmp/var-tmp \
   /workspace/.multica-workspaces \
@@ -92,5 +92,13 @@ chmod 700 /root/.agent-hub 2>/dev/null || true
 
 # T3 的配对码、Multica 的登录态都依赖稳定的 HOME；这里固定为 root
 export HOME=/root
+
+# T3 启动前加固（关默认遥测、收窄 T3 注入给 agent 的上下文）。
+# 脚本内部读 T3_HARDENING 等开关（compose 已传入），并 export
+# DO_NOT_TRACK / T3CODE_TELEMETRY_ENABLED / T3CODE_OTEL_SDK_DISABLED，
+# 它们会经 supervisor 的 process.env 传给 t3 服务进程。
+if [ -f /opt/agent-hub/harden_t3.sh ]; then
+  source /opt/agent-hub/harden_t3.sh
+fi
 
 exec node /opt/agent-hub/server.js

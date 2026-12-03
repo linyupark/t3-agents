@@ -3,6 +3,107 @@
 按时间倒序记录本项目的改动、部署方式和踩过的坑。改完代码请在这里追加一条，
 并同步更新 `README.md` / `AGENTS.md`，避免后续 agent 从旧文档得出错误结论。
 
+## 2026-12-03
+
+### 新增 DeepSeek Harness（dsh）支持
+
+- **选型**：容器里的 DeepSeek 用官方 npm 包 [`@deepseek-ai/dsh`](https://www.npmjs.com/package/@deepseek-ai/dsh)
+  （github deepseek-ai/deepseek-harness，2026-11 仍在 RC 阶段）。bin 为 `dsh`，要求
+  Node ≥ 24.9（镜像 node:24 满足）。`dsh --profile acp` 暴露标准 ACP 接口；
+  **T3 官方文档（docs/user/providers-acp.md）即以 `dsh --profile acp` 作为 Local ACP
+  command 的示例**，且 T3 源码（provider-acp-registry probe）对 `dsh` 有专门的探测
+  历史隔离（`isolateDeepSeekProbeHistory`：dsh 会把 session/new 持久化且不提供
+  session/delete，T3 给 probe 注入临时 patch 隔离历史），是一等公民，不用绕路。
+- **安装链路**：Dockerfile `ARG INSTALL_DSH`（默认 true）装进 `/opt/agents` 持久卷；
+  agents.js AGENTS 表新增 `dsh`（`@deepseek-ai/dsh`，bin `dsh`）；后台 agent 列表
+  可更新。`dsh --version` 只打印版本退出，探测安全。
+- **模型配置（models.js）**：dsh 有两条模型路径——官方 DeepSeek API（`DEEPSEEK_API_KEY`，
+  模型列表自动拉取）与第三方网关（`llm-pi-ai` provider route）。hub 分配时写
+  `$DSH_HOME/profiles/acp/cordis.patch.yml`（挂载为 `CONFIG_DIR/dsh`）：一条 insert
+  放 pi-ai route（`apiKeyEnv: AGENT_HUB_DSH_KEY` + 协议 `openai-completions` /
+  `openai-responses` / `anthropic-messages` + 模型 + `reasoningEfforts` 等级映射）。
+  **key 不落盘**，与 Codex 同模式经 supervisor 的 process.env 注入
+  （`AGENT_HUB_DSH_KEY` 加入 MANAGED_ENV）；`server.js` 把 Codex key 变化逻辑推广为
+  envKeysChanged（codex+dsh），换 key 触发 T3/Multica 重启。
+- **MCP（browser.js）**：dsh 没有 JSON MCP 配置，用 cordis patch 的
+  `dsh-mcp-client` insert 行（`transport: stdio` + `serverName` + `command/args`）。
+  CDP 卡片写入 `serverName: agenthub-cdp` 的 stdio 行，`failOnStartupError: false`
+  （MCP 起不来不拖死 agent）。admin/package.json 新增 `yaml` 依赖（`yaml@^2.9`）读写
+  补丁文件，写入走 tmp+rename 原子替换（dsh 的 HMR watch 会热加载）。
+- **关键坑位**：
+  - cordis.patch.yml 是**整个文件由 hub 与用户共同管理**的 YAML：hub 只动固定 id 的行
+    （`agenthub-hub-models` / `agenthub-cdp-mcp`），**必须按 id 值过滤、不能按 parse
+    出的对象引用过滤**（parse 两次的对象引用不同，identity 过滤会漏删旧行导致重复追加；
+    第一版测试就踩了这个坑）。取消分配时只清 agenthub 行，用户自己的行保留，清空才删文件。
+  - dsh 原生读取 `~/.agents/skills`（user root）和项目 `.agents/skills`，共享技能
+    自动生效，不需要 entrypoint 同步（与 Codex/OpenCode/Pi 同类）。
+  - 遥测：dsh 的 OTel session 上传默认 `FEEDBACK_ONLY`（提交反馈时把会话上下文发往
+    `dsh-otel-collector.deepseeksvc.com`），`harden_t3.sh` 新增
+    `DSH_TELEMETRY_MODE=DISABLED` 关闭。官方 API 请求附带的 session-log
+    （`dsh_session_log` 字段）是独立通道，不经该变量；第三方网关不受影响，
+    官方 API 场景需在 patch 里 disable `session-log-deepseek`（文档已注明）。
+  - pi-ai 对 OpenAI 兼容网关默认按 OpenAI 本体处理请求形状，网关普遍不接受
+    developer 角色与 `max_completion_tokens`；报错时用户需在 route 的 `compat` 加
+    `supportsDeveloperRole: false` / `maxTokensField: max_tokens`（hub 不代写）。
+- **其他接线**：compose 挂载 `CONFIG_DIR/dsh:/root/.dsh` + `INSTALL_DSH`；
+  init.sh 建 `CONFIG_DIR/dsh`；entrypoint.sh mkdir `/root/.dsh`；UI 分配网格 5→6 列、
+  agent 名单加 DeepSeek；modelsSignature 不需要特判（apiKey 已在签名里）。
+- **验证**（无 Docker，全部真实跑通）：隔离 HOME 下 `applyModelConfig` 分配→文件内容
+  断言（route 结构/等级过滤 `ultra` 警告/env key）、用户行共存、取消分配清理、幂等；
+  `applyBrowserConfig` 用假 chrome-devtools-mcp 二进制走完整生命周期（写入→幂等→换
+  CDP 地址→禁用清理），models 行全程保留；假 t3/multica + 隔离 DATA_DIR 起
+  admin server 冒烟，`/api/agents` 返回 dsh 行（latest 0.2.2-rc.5）、healthz 正常；
+  init.sh 验证 `config/dsh` 创建；`node --check` / `bash -n` 全绿。
+
+### T3 启动前加固：关默认遥测、收窄 agent 上下文注入
+
+- **审查背景**：对 t3code 最新源码（pingdotgg/t3code @ e0661db，npm 包 `t3` 0.1.13 只是
+  launcher，真身是 GitHub Release 的自包含二进制）做了两条线的静态审查：
+  - **数据外传**：服务端默认开启 PostHog 风格遥测（`apps/server/src/telemetry/AnalyticsService.ts`，
+    批量 POST `https://ingest.t3.codes/batch/`，key 内置 `phc_*`），事件含模型名/驱动/effort/
+    token 计数/平台/WSL 发行版/客户端设备型号/项目与线程数量；安装 ID 存
+    `~/.t3/userdata/anonymous-id`（随机 UUID 的 SHA-256）。另有 T3 Connect relay 的 OTLP
+    链路追踪（发往构建内置的 Axiom 端点，错误名/耗时，无地址堆栈）。**未发现 prompt、代码
+    内容、文件路径、git remote 外传**；唯一可携带用户文本的通道是默认关闭的 agent 反馈
+    （`agentFeedback.mode`）。桌面端没有额外 SDK，移动端崩溃上报只在配置 relay 后存在。
+  - **上下文注入**：T3 给每个会话注入自己的 `t3-code` MCP 服务器，并追加
+    `<runtime_info>`（"你跑在 T3 Code 的 X harness"、绝对路径引用要求）+ PR 链接规则 +
+    编排长文（`packages/provider-core/src/server/runtimeInstructions.ts` /
+    `orchestrationInstructions.ts`）；ACP agent 的用户 prompt 还会被
+    `<t3_code_instructions>`/`<user_request>` 包裹（provider-acp adapter）。没有
+    "You are T3 Code" 式身份替换、没有品牌推广、没有把 T3 仓库的 AGENTS.md/skills 塞进
+    prompt，agent 原有 system prompt 完整保留——代价主要是上下文变长（编排指令约 5KB，
+    ACP 包装在交互模式/工具变化时重发）。浏览器/设备/反馈三块有设置开关，编排指令随
+    T3 MCP 走，没有独立开关。
+- **处置**（全部用 T3 官方机制，不改二进制）：新增 `scripts/harden_t3.sh`，由
+  `entrypoint.sh` 在 `exec node server.js` 之前 source（compose 传入开关）：
+  1. 写 `/etc/t3code/policy.json`（T3 managed policy，`ManagedPolicyDocument` 校验，
+     `schemaVersion:1` + `organization` 必填）：`limits.telemetry=false`、
+     `limits.updates.mode=off`；锁死 `agentFeedback.mode=off`、
+     `enableAgentBrowserAccess=false`、`enableAgentDeviceAccess=false`（后两者同时
+     去掉对应 prompt 注入）。policy 只能关闭能力、不能开启，且进程启动时强制读取。
+  2. export `DO_NOT_TRACK=1`、`T3CODE_TELEMETRY_ENABLED=false`、
+     `T3CODE_OTEL_SDK_DISABLED=1`（三层开关双保险 + 关 relay 追踪）。
+  3. 删除 `~/.t3/userdata/anonymous-id`（T3 运行时会重新生成，断开历史关联）。
+  4. 可选 `T3_HARDENING_BLOCK_INGEST=1`：`/etc/hosts` 黑洞 `ingest.t3.codes`。
+- **验证**：用与 t3code 相同的 effect 4.2.0 Schema 复刻 `ManagedPolicyDocument`
+  （含 `onExcessProperty:"error"`）验证生成的 policy 通过解码且六个字段保留；未知键/
+  错误 schemaVersion/缺 organization 三个负面样例被正确拒绝（证明严格校验存在且我们
+  的文件合规）。脚本行为验证：`T3_HARDENING=0` 跳过、`T3CODE_HOME` 指向临时目录时
+  anonymous-id 被删、三个环境变量被 export、自定义组织名与 hosts 黑洞生效。
+- **坑位备忘**：
+  - T3 对 policy 是**未知键拒绝启动**的严格校验（`t3 policy check`）；升级 t3 后
+    schema 可能变化，容器起不来时先 `T3_HARDENING=0` 再排查。
+  - policy `settings` 的键必须是 T3 `ServerSettings` 顶层字段
+    （`managedSettings.makeManagedSettings` 逐键校验）；`limits.updates.mode` 只认
+    `auto|off`；`ManagedPolicySetting` 固定为 `{value, locked}` 结构。
+  - 遥测开关的优先级：managed policy > `DO_NOT_TRACK` > `T3CODE_TELEMETRY_ENABLED` >
+    CI 环境默认关。
+  - 加固后 T3 界面显示 "Managed by Agent Hub local policy"，自动更新关闭
+    （升级走后台"更新"按钮 = `npm install -g t3@latest`）。
+- 文档同步：AGENTS.md 目录表 + 启动链路 + `.env` 表 + 新增第 9 节；README `.env`
+  表 + 新增"隐私与遥测加固"小节。
+
 ## 2026-11-30
 
 ### 新增 ZCode（zcode-agent）支持
