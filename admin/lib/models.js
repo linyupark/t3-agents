@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { ANTHROPIC_PROXY_URL, resolveAnthropicBase } from './anthropic-proxy.js';
+import { ensureBiliConfig, stripBiliPrefix } from './bili.js';
 import { readJson, writeFileAtomic, writeJson } from './store.js';
 
 // dsh 的 cordis.patch.yml 里 agenthub 行按 id 寻址；写入前整体替换，保证幂等。
@@ -89,7 +90,7 @@ function dshPatchHasAgentHub(file) {
 // 补丁的 config 是整体替换而不是深合并，所以要先把用户在同一文件里
 // patch 过的 llm-pi-ai 普通对象配置合并进来，避免清掉用户的 provider。
 // 用户手写的其它行保留。
-function writeDshPatch(file, profile, warnings) {
+function writeDshPatch(file, profile, warnings, bili) {
   const doc = readDshPatch(file).filter((entry) => !isDshHubRow(entry));
 
   const baseConfig = {};
@@ -161,8 +162,8 @@ function writeDshPatch(file, profile, warnings) {
           apiKeyEnv: DSH_AGENTHUB_KEY_ENV,
           api: dshProtocol(profile),
           baseURL: profile.protocol === 'anthropic'
-            ? resolveAnthropicBase(profile)
-            : profile.baseUrl,
+            ? bili.anthropicBase(profile)
+            : bili.openaiBase(profile.baseUrl),
           models,
         },
       },
@@ -722,13 +723,26 @@ function codexCatalog(profile, warnings) {
   };
 }
 
-export function applyModelConfig(models) {
+export function applyModelConfig(models, bili = null) {
   const home = os.homedir();
   const warnings = [];
   const written = [];
   const env = {};
   const byId = new Map((models?.profiles || []).map((profile) => [profile.id, profile]));
   const assigned = (key) => byId.get(models?.assignments?.[key]) || null;
+
+  // billion-context（bili）压缩代理：启用时各 agent 的模型请求统一改写为
+  // http://127.0.0.1:<port>/bili/<上游> 走压缩。配置文件由 ensureBiliConfig
+  // 写入，supervisor 启动 bili 时读取。
+  const config = bili;
+  const biliOn = Boolean(config?.enabled);
+  const biliOrigin = biliOn ? `http://127.0.0.1:${config.port}` : '';
+  const openaiBiliBase = (url) => (biliOn ? `${biliOrigin}/bili/${stripBiliPrefix(url)}` : url);
+  const anthropicBiliBase = (profile) => (biliOn ? `${biliOrigin}/bili/anthropic/${resolveAnthropicBase(profile)}` : resolveAnthropicBase(profile));
+  if (biliOn) {
+    const result = ensureBiliConfig({ bili: config });
+    if (result.written) warnings.push(`bili 配置已写入 ${result.file}，重启 bili 进程后生效。`);
+  }
 
   // ---------- Claude Code ----------
   try {
@@ -829,7 +843,7 @@ export function applyModelConfig(models) {
         : {};
       doc.model_providers.agenthub = {
         name: profile.name,
-        base_url: profile.baseUrl,
+        base_url: openaiBiliBase(profile.baseUrl),
         env_key: 'AGENT_HUB_CODEX_KEY',
         wire_api: 'responses',
       };
@@ -915,7 +929,7 @@ export function applyModelConfig(models) {
         name: profile.name,
         package: pkg,
         settings: {
-          baseURL: profile.protocol === 'anthropic' ? resolveAnthropicBase(profile) : profile.baseUrl,
+          baseURL: profile.protocol === 'anthropic' ? anthropicBiliBase(profile) : openaiBiliBase(profile.baseUrl),
           ...(profile.apiKey ? { apiKey: profile.apiKey } : {}),
         },
         models,
@@ -955,7 +969,7 @@ export function applyModelConfig(models) {
     if (profile) {
       modelsDoc.providers.agenthub = {
         name: profile.name,
-        baseUrl: profile.protocol === 'anthropic' ? resolveAnthropicBase(profile) : profile.baseUrl,
+        baseUrl: profile.protocol === 'anthropic' ? anthropicBiliBase(profile) : openaiBiliBase(profile.baseUrl),
         api: profile.protocol === 'anthropic'
           ? 'anthropic-messages'
           : profile.openaiApi === 'chat'
@@ -1006,7 +1020,7 @@ export function applyModelConfig(models) {
     const profile = assigned('zcode');
 
     if (profile) {
-      const baseUrl = resolveAnthropicBase(profile);
+      const baseUrl = anthropicBiliBase(profile);
       const catalog = zcodeModelCatalog(profile, warnings);
       const previousIds = readZcodeCatalogIds(catalogFile);
       if (profile.protocol === 'openai') {
@@ -1068,7 +1082,7 @@ export function applyModelConfig(models) {
     const profile = assigned('dsh');
 
     if (profile) {
-      if (writeDshPatch(file, profile, warnings)) {
+      if (writeDshPatch(file, profile, warnings, { anthropicBase: anthropicBiliBase, openaiBase: openaiBiliBase })) {
         written.push('~/.dsh/profiles/acp/cordis.patch.yml');
         env.AGENT_HUB_DSH_KEY = profile.apiKey;
       }

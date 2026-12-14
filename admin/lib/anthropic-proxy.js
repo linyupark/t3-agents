@@ -80,15 +80,20 @@ export class AnthropicProxy {
     this.prefix = prefix;
     this.target = null;
     this.apiKey = '';
+    this.biliOrigin = '';
   }
 
-  // 只代理被分配到 Claude 的 anthropic / both 配置。
-  configure(models) {
+  // 只代理被分配到 Claude 的 anthropic / both 配置。biliOrigin 非空时转发
+  // 目标是 bili 的 /bili/anthropic/<上游>，保留 billing-header 剥离；bili
+  // 挂掉时 anthropic-proxy 会自然 502，这里不做降级（端点由 applyModelConfig
+  // 统一改写，避免两处不一致）。
+  configure(models, bili = null) {
     const id = models?.assignments?.claude;
     const profile = (models?.profiles || []).find((item) => item.id === id);
     const usable = profile && (profile.protocol === 'anthropic' || profile.protocol === 'both');
     this.target = usable ? resolveAnthropicBase(profile) : null;
     this.apiKey = usable ? String(profile.apiKey || '').trim() : '';
+    this.biliOrigin = usable && bili?.enabled ? `http://127.0.0.1:${bili.port}` : '';
   }
 
   // Hono 处理器：把 `/anthropic-proxy/**` 原样转发到 Anthropic 上游。
@@ -108,7 +113,9 @@ export class AnthropicProxy {
 
     let target;
     try {
-      target = new URL(this.target);
+      target = new URL(this.biliOrigin
+        ? `${this.biliOrigin}/bili/anthropic/${this.target.replace(/^https?:\/\//, '')}`
+        : this.target);
     } catch {
       return errorResponse(502, 'Anthropic proxy target is not a valid URL.');
     }

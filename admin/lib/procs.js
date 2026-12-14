@@ -23,6 +23,11 @@ export class ManagedProcess {
     this.spawnError = null;
   }
 
+  // 更新下一次启动用的命令（正在运行的进程不动，重启后生效）。
+  updateCommand(cmd, args) {
+    this.opts = { ...this.opts, cmd, args };
+  }
+
   _line(stream, raw) {
     const line = String(raw).slice(0, MAX_LINE_CHARS);
     if (!line) return;

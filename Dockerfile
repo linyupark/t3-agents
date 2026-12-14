@@ -27,6 +27,7 @@ ARG INSTALL_ZCODE=true
 ARG INSTALL_DSH=true
 ARG INSTALL_MULTICA=true
 ARG INSTALL_CDP_MCP=true
+ARG INSTALL_BILI=true
 
 # 所有 npm 全局包安装到 /opt/agents（compose 里挂载为持久卷）
 ENV PATH=/opt/agents/bin:/root/.local/bin:$PATH \
@@ -54,6 +55,10 @@ RUN if [ "$INSTALL_ZCODE" = "true" ]; then npm install -g --prefix /opt/agents -
 # DeepSeek Harness（dsh）：DeepSeek 官方 agent harness，`dsh --profile acp` 暴露
 # ACP 接口；要求 Node >= 24.9（镜像 node:24 满足）。
 RUN if [ "$INSTALL_DSH" = "true" ]; then npm install -g --prefix /opt/agents --no-fund --no-audit @deepseek-ai/dsh; fi
+
+# billion-context（bili）：上下文压缩代理。supervisor 托管 `bili start` 常驻进程，
+# 后台按设置把各 agent 的模型端点改写成 /bili/ 前缀 URL 走压缩。
+RUN if [ "$INSTALL_BILI" = "true" ]; then npm install -g --prefix /opt/agents --no-fund --no-audit billion-context; fi
 
 # Chrome DevTools MCP：连接外部 Chrome CDP，供各 agent 统一使用
 # 装到镜像自带的 /usr/local，避免老 agent_npm 卷里没有它；后台更新时会装进持久卷并优先使用

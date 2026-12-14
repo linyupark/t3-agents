@@ -294,6 +294,7 @@ T3 自己的预览浏览器：
 │   ├── lib/
 │   │   ├── agents.js      # 版本查询 / npm 更新
 │   │   ├── anthropic-proxy.js # Anthropic 转发（去掉 billing header）
+│   │   ├── bili.js            # billion-context 压缩代理配置/health/URL 前缀
 │   │   ├── browser.js     # CDP 探测 / MCP 配置写入
 │   │   ├── models.js      # 各 agent 配置文件生成
 │   │   ├── t3-models.js   # Claude 额外模型写入 T3 设置

@@ -10,6 +10,7 @@ const EMPTY_SETTINGS = {
   models: { profiles: [], assignments: {} },
   multica: {},
   browser: { enabled: true, cdpUrl: DEFAULT_CDP_URL },
+  bili: { enabled: false, port: 8787, host: '127.0.0.1', contextWindow: 200000 },
 };
 
 export function ensureDir(dir, mode = 0o700) {
@@ -50,6 +51,24 @@ export function loadSettings() {
       enabled: raw.browser?.enabled !== false,
       cdpUrl: typeof raw.browser?.cdpUrl === 'string' ? raw.browser.cdpUrl : DEFAULT_CDP_URL,
     },
+    bili: normalizeBiliSettings(raw.bili),
+  };
+}
+
+// bili（billion-context）压缩代理设置：enabled 控制 supervisor 是否拉起 bili
+// 以及是否把各 agent 的模型端点改写成 /bili/ 前缀 URL；port 是 bili 监听端口；
+// host 默认绑回环（bili 面板无鉴权，host 网络下不能暴露到局域网）；
+// contextWindow 是 modelContextLimit 兜底值（网关自定义模型 bili 可能查不到窗口）。
+export function normalizeBiliSettings(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const port = Number(source.port);
+  const contextWindow = Number(source.contextWindow);
+  const host = typeof source.host === 'string' && source.host.trim() ? source.host.trim() : '127.0.0.1';
+  return {
+    enabled: source.enabled === true,
+    port: Number.isInteger(port) && port > 0 && port < 65536 ? port : 8787,
+    host,
+    contextWindow: Number.isInteger(contextWindow) && contextWindow > 0 ? contextWindow : 200000,
   };
 }
 

@@ -3,6 +3,35 @@
 按时间倒序记录本项目的改动、部署方式和踩过的坑。改完代码请在这里追加一条，
 并同步更新 `README.md` / `AGENTS.md`，避免后续 agent 从旧文档得出错误结论。
 
+## 2026-12-14
+
+### billion-context（bili）上下文压缩代理接入
+
+- **镜像**：Dockerfile 新增 `INSTALL_BILI` 构建参数（默认 true），npm 全局安装
+  `billion-context` 到 /opt/agents；compose 同步加开关并传 `ACP_AUTO_UPDATE=0`，
+  容器内关闭 bili 的自动更新，升级统一走后台“Agent / 工具”按钮。
+- **进程托管**：supervisor 新增第三个常驻进程 `bili start`（bili.log），启动顺序
+  变为 模型配置 → bili（启用时等 `/__bili/health` 就绪，最多 20s）→ t3 → Multica。
+  bili 启动失败不阻塞 t3：ManagedProcess 持续重试，恢复后新会话自动走压缩。
+  端口/地址改动通过 `ManagedProcess.updateCommand` 以 `--port/--host` 传给下次启动。
+- **端点改写**（`admin/lib/models.js` + 新 `admin/lib/bili.js`）：bili 启用时
+  Codex/OpenCode/Pi/dsh 的模型端点写成 `http://127.0.0.1:<port>/bili/<上游>`，
+  ZCode 写成 `/bili/anthropic/<上游>`（Anthropic Messages 协议）；关闭时自动恢复
+  直连。`stripBiliPrefix` 负责识别已带前缀的 URL，手工改过的配置也能正确回退。
+- **Claude 链路**：保持 Claude → 后台 anthropic-proxy（billing-header 剥离）→
+  `bili/anthropic/<上游>`；`AnthropicProxy.configure` 新增 bili 参数，关闭时回到直连。
+- **配置面**：settings.json 新增 `bili` 节（enabled/port/host/contextWindow，
+  store.js 的 `normalizeBiliSettings` 做归一化）；bili 自己的配置文件只写
+  `port`/`host`/`modelContextLimit` 三个键，压缩参数留给 bili 的 Web UI。
+  监听地址默认 `127.0.0.1`：bili 面板无鉴权，host 网络下不能默认暴露到局域网。
+- **管理页**：新增“上下文压缩 (billion-context)”区块（开关、端口、地址、兜底窗口、
+  重启、打开 bili 后台直链、health 状态）；日志下拉加 bili 来源；
+  “Agent / 工具”加 bili 行可一键升级。`PUT /api/bili` 在开关变化时重跑
+  `applyModels()` 并重启 T3，让各 agent 端点立即生效。
+- **验证**：实测 bili 0.1.219 真包（start 前台、--port/--host 覆盖、health、
+  Web UI、`/bili/anthropic/<上游>` 转发）；临时 HOME 冒烟覆盖六个 agent 端点的
+  开/关改写；模拟 supervisor 启动确认进程拉起与 /api/status、/api/agents 正常。
+
 ## 2026-12-03
 
 ### ZCode 接入第三方 Anthropic 网关 + 自定义模型；恢复 T3 内置浏览器

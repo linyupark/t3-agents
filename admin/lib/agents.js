@@ -44,6 +44,14 @@ export const AGENTS = [
     bin: 'chrome-devtools-mcp',
     npm: true,
   },
+  {
+    // billion-context（bili）上下文压缩代理；后台“Agent / 工具”里可一键升级。
+    key: 'bili',
+    name: 'billion-context (bili)',
+    pkg: 'billion-context',
+    bin: 'bili',
+    npm: true,
+  },
 ];
 
 const latestCache = new Map();

@@ -13,6 +13,7 @@ import {
   probeCdp,
 } from './lib/browser.js';
 import { ANTHROPIC_PROXY_PATH, AnthropicProxy } from './lib/anthropic-proxy.js';
+import { biliStatus, biliVersion, ensureBiliConfig } from './lib/bili.js';
 import { applyModelConfig, normalizeModels, redactModels } from './lib/models.js';
 import { applyT3ClaudeModels } from './lib/t3-models.js';
 import { applyT3AcpProviders } from './lib/t3-providers.js';
@@ -22,6 +23,7 @@ import {
   adminToken,
   ensureDir,
   loadSettings,
+  normalizeBiliSettings,
   safeEqual,
   saveSettings,
 } from './lib/store.js';
@@ -87,6 +89,22 @@ const multicaProc = new ManagedProcess('multica', {
   restart: true,
 });
 
+// bili（billion-context）压缩代理。enabled=false 时进程停止且各 agent 端点
+// 直连上游；enabled=true 时先写配置文件再拉起进程，health 就绪后才启动 t3，
+// 避免 agent 会话指向一个还没监听的端口。
+const biliProc = new ManagedProcess('bili', {
+  cmd: 'bili',
+  args: ['start'],
+  cwd: '/workspace',
+  logFile: path.join(LOG_DIR, 'bili.log'),
+  restart: true,
+});
+
+function syncBiliCommand() {
+  const config = settings.bili;
+  biliProc.updateCommand('bili', ['start', '--port', String(config.port), '--host', config.host]);
+}
+
 async function multicaAvailable() {
   const result = await multica.version();
   return result.code === 0;
@@ -98,8 +116,8 @@ async function multicaAvailable() {
 const anthropicProxy = process.env.CLAUDE_PROXY === '0' ? null : new AnthropicProxy();
 
 async function applyModels() {
-  const result = applyModelConfig(settings.models);
-  anthropicProxy?.configure(settings.models);
+  const result = applyModelConfig(settings.models, settings.bili);
+  anthropicProxy?.configure(settings.models, settings.bili);
   for (const key of MANAGED_ENV) delete process.env[key];
   for (const [key, value] of Object.entries(result.env || {})) {
     if (value) process.env[key] = value;
@@ -231,7 +249,7 @@ if (anthropicProxy) {
 
 app.get('/', (c) => c.html(indexHtml));
 
-app.get('/api/status', (c) =>
+app.get('/api/status', async (c) =>
   c.json({
     now: Date.now(),
     t3Port: T3_PORT,
@@ -240,11 +258,73 @@ app.get('/api/status', (c) =>
     adminBind: ADMIN_BIND,
     t3: t3.status(),
     multica: multicaProc.status(),
+    bili: await biliStatus(settings, biliProc.status()),
     multicaConfigured: Boolean(settings.multica?.serverUrl),
     modelsConfigured: Boolean(settings.models?.profiles?.length),
     anthropicProxy: anthropicProxy ? anthropicProxy.url : null,
   }),
 );
+
+app.get('/api/bili', async (c) => {
+  const version = await biliVersion();
+  return c.json({
+    ...(await biliStatus(settings, biliProc.status())),
+    version,
+    configHint: '压缩参数等高级配置请直接在 bili 的 Web UI 里调整',
+  });
+});
+
+app.put('/api/bili', async (c) => {
+  try {
+    const body = await c.req.json();
+    const previous = settings.bili;
+    const next = normalizeBiliSettings({ ...previous, ...body });
+    settings.bili = next;
+    saveSettings(settings);
+
+    const result = next.enabled ? ensureBiliConfig(settings) : { written: false, file: '' };
+    syncBiliCommand();
+    if (next.enabled && result.written && biliProc.isRunning()) {
+      await biliProc.restart();
+    } else if (next.enabled && !biliProc.isRunning()) {
+      biliProc.start();
+    } else if (!next.enabled) {
+      await biliProc.stop();
+    }
+
+    // 端点改写开关变化会体现在各 agent 的配置文件里，新会话生效；
+    // OpenCode / Pi / Claude 的模型列表在会话启动时读取，这里同步重启 T3。
+    let applyResult = null;
+    if (previous.enabled !== next.enabled) {
+      applyResult = await applyModels();
+    }
+    let restarted = false;
+    let ready = false;
+    if (previous.enabled !== next.enabled && t3.isRunning()) {
+      await t3.restart();
+      ready = await waitForT3Ready();
+      restarted = true;
+    }
+    return c.json({
+      ok: true,
+      written: result.written,
+      proc: biliProc.status(),
+      restarted,
+      ready,
+      modelsWritten: applyResult?.written || [],
+      warnings: applyResult?.warnings || [],
+    });
+  } catch (err) {
+    return c.json({ error: err.message }, 400);
+  }
+});
+
+app.post('/api/bili/restart', async (c) => {
+  if (!settings.bili.enabled) return c.json({ error: 'bili 未启用' }, 400);
+  ensureBiliConfig(settings);
+  await biliProc.restart();
+  return c.json({ ok: true, proc: biliProc.status() });
+});
 
 app.get('/api/agents', async (c) => {
   try {
@@ -561,6 +641,7 @@ app.get('/api/logs/:source', (c) => {
 
   if (source === 't3') return c.json({ source, lines: t3.tail(count) });
   if (source === 'multica') return c.json({ source, lines: multicaProc.tail(count) });
+  if (source === 'bili') return c.json({ source, lines: biliProc.tail(count) });
   if (source === 'admin') return c.json({ source, lines: tailFile(path.join(LOG_DIR, 'admin.log'), count) });
   return c.json({ error: '未知日志来源' }, 404);
 });
@@ -586,7 +667,21 @@ const server = (() => {
   }
 })();
 
-// 启动顺序：模型配置已应用 -> t3 -> 恢复 Multica
+// 启动顺序：模型配置已应用 -> bili（enabled 时等 health 就绪） -> t3 -> 恢复 Multica。
+// bili 启动失败不阻塞 t3：applyModelConfig 已经把端点改写好，bili 恢复后新
+// 会话自动走压缩，ManagedProcess 会持续重试拉起。
+syncBiliCommand();
+if (settings.bili.enabled) {
+  biliProc.start();
+  const deadline = Date.now() + 20000;
+  let ready = false;
+  while (Date.now() < deadline) {
+    const health = await biliStatus(settings, biliProc.status());
+    if (health.health.ok) { ready = true; break; }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  if (!ready) adminLog(`[bili] 未在启动窗口内就绪（http://127.0.0.1:${settings.bili.port}），t3 照常启动`);
+}
 t3.start();
 
 if (process.env.AUTOSTART_MULTICA !== '0' && settings.multica?.serverUrl) {
@@ -611,7 +706,7 @@ if (process.env.AUTOSTART_MULTICA !== '0' && settings.multica?.serverUrl) {
 
 const shutdown = async (signal) => {
   adminLog(`received ${signal}, stopping children`);
-  await Promise.allSettled([t3.stop(), multicaProc.stop()]);
+  await Promise.allSettled([t3.stop(), multicaProc.stop(), biliProc.stop()]);
   process.exit(0);
 };
 

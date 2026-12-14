@@ -245,12 +245,40 @@
   </section>
 
   <section class="card">
+    <h2>上下文压缩 (billion-context)</h2>
+    <p class="hint">
+      启用后所有 agent 的模型请求都会经过本地 bili 压缩代理（/bili/ 前缀），长会话自动分层压缩。
+      面板无鉴权，默认只监听本机回环地址；压缩参数等高级配置请在 bili 自己的 Web UI 里调整。
+    </p>
+    <div class="grid2">
+      <div class="field" style="display:flex;align-items:flex-end">
+        <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text)">
+          <input type="checkbox" id="biliEnabled" style="width:auto"> 启用压缩代理（所有 agent 生效）
+        </label>
+      </div>
+      <div class="field"><label>监听端口</label><input id="biliPort" type="number" min="1" max="65535" placeholder="8787"></div>
+    </div>
+    <div class="grid2" style="margin-top:10px">
+      <div class="field"><label>监听地址（默认 127.0.0.1，改成 0.0.0.0 会把无鉴权面板暴露到局域网）</label><input id="biliHost" placeholder="127.0.0.1"></div>
+      <div class="field"><label>兜底上下文窗口（token，网关自定义模型查不到窗口时使用）</label><input id="biliWindow" type="number" min="1000" placeholder="200000"></div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="biliSave">保存并应用</button>
+      <button id="biliRestart">重启代理</button>
+      <a id="biliUiLink" class="hidden" target="_blank" rel="noreferrer">打开 bili 后台</a>
+    </div>
+    <p class="muted" id="biliInfo" style="margin:10px 0 0"></p>
+    <pre class="hidden" id="biliOut"></pre>
+  </section>
+
+  <section class="card">
     <h2>日志</h2>
     <p class="hint">实时查看 T3 / Multica / 管理进程输出。</p>
     <div class="row">
       <select id="logSource" style="width:auto">
         <option value="t3">T3 Code</option>
         <option value="multica">Multica daemon</option>
+        <option value="bili">bili 代理</option>
         <option value="admin">管理后台</option>
       </select>
       <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--muted)">
@@ -925,6 +953,71 @@ $('#mStop').onclick = () => multicaAction('/api/multica/stop', '停止 daemon');
 $('#mRestart').onclick = () => multicaAction('/api/multica/restart', '重启 daemon');
 $('#mInstall').onclick = () => multicaAction('/api/multica/install', '安装/升级 Multica CLI');
 
+async function loadBili() {
+  try {
+    const b = await api('/api/bili');
+    $('#biliEnabled').checked = b.enabled;
+    $('#biliPort').value = b.port;
+    $('#biliHost').value = b.host;
+    $('#biliWindow').value = b.contextWindow;
+    const state = b.proc.state;
+    const health = b.health.ok ? 'healthy' : 'not ready';
+    const version = [b.version, b.health.version].find(Boolean) || '';
+    $('#biliInfo').textContent = `状态：${b.enabled ? state : 'disabled'}${b.proc.pid ? ` · pid ${b.proc.pid}` : ''} · ${health}${version ? ` · ${version}` : ''}`;
+    const link = $('#biliUiLink');
+    if (b.enabled) {
+      link.href = b.uiUrl;
+      link.textContent = `打开 bili 后台（${b.uiUrl}）`;
+      link.classList.remove('hidden');
+    } else {
+      link.classList.add('hidden');
+    }
+  } catch (err) {
+    $('#biliInfo').textContent = err.message;
+  }
+}
+
+$('#biliSave').onclick = async () => {
+  const button = $('#biliSave');
+  button.disabled = true;
+  show($('#biliOut'), '正在保存并应用…');
+  try {
+    const result = await api('/api/bili', {
+      method: 'PUT',
+      body: JSON.stringify({
+        enabled: $('#biliEnabled').checked,
+        port: Number($('#biliPort').value) || 8787,
+        host: $('#biliHost').value.trim() || '127.0.0.1',
+        contextWindow: Number($('#biliWindow').value) || 200000,
+      }),
+    });
+    const lines = [`已保存${result.written ? '，bili 配置已更新' : ''}`,
+      `进程：${result.proc.state}${result.proc.pid ? ` (pid ${result.proc.pid})` : ''}`,
+      result.restarted ? `T3 已重启${result.ready ? '且就绪' : '（等待就绪中）'}` : '',
+      ...(result.warnings || [])];
+    show($('#biliOut'), lines.filter(Boolean).join('\n'));
+  } catch (err) {
+    show($('#biliOut'), `保存失败：${err.message}`);
+  } finally {
+    button.disabled = false;
+    await loadBili();
+    await loadStatus();
+  }
+};
+
+$('#biliRestart').onclick = async () => {
+  const button = $('#biliRestart');
+  button.disabled = true;
+  try {
+    await api('/api/bili/restart', { method: 'POST' });
+    await loadBili();
+  } catch (err) {
+    show($('#biliOut'), `重启失败：${err.message}`);
+  } finally {
+    button.disabled = false;
+  }
+};
+
 $('#pairBtn').onclick = async () => {
   const button = $('#pairBtn');
   button.disabled = true;
@@ -1004,6 +1097,7 @@ loadAgents();
 loadModels();
 loadBrowser();
 loadMultica();
+loadBili();
 
 setInterval(loadStatus, 5000);
 setInterval(loadLogs, 2500);

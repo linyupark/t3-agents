@@ -14,6 +14,7 @@ services:
         INSTALL_DSH: "true"          # DeepSeek Harness（dsh，官方 ACP）
         INSTALL_MULTICA: "true"      # Multica CLI + daemon
         INSTALL_CDP_MCP: "true"      # chrome-devtools-mcp（统一 CDP）
+        INSTALL_BILI: "true"         # billion-context（bili）上下文压缩代理
     # 镜像名与仓库 t3-agents 对齐；容器名 t3code 表示主服务
     image: agent-hub/t3-agents
     container_name: t3code
@@ -118,6 +119,9 @@ services:
       - MULTICA_BIN_DIR=/opt/agents/bin
       - DATA_DIR=/root/.agent-hub
       - LOG_DIR=/var/log/agent-hub
+      # bili 压缩代理：默认禁用，启用后在管理后台的“上下文压缩”里打开；
+      # 容器内关闭其自动更新，升级统一走后台的“Agent / 工具”按钮
+      - ACP_AUTO_UPDATE=0
 
     # 子进程 supervisor 需要时间按进程组停止 t3/multica
     stop_grace_period: 20s

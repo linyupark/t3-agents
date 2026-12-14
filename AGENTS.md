@@ -27,6 +27,7 @@ T3 Code Agent Hub：在单个 Docker 容器里运行 T3 Code 控制面、多个 
 | `admin/lib/t3-models.js` | 把 Claude 的额外模型写进 T3 自己的 `providerInstances.claudeAgent.config.customModels`（T3 的 Claude 选择器只认这里） |
 | `admin/lib/t3-providers.js` | 分配 ZCode / dsh 时把 Local ACP provider 写进 T3 的 `providerInstances`（`agentHubZcode` / `agentHubDsh`）；ZCode 用 `scripts/zcode-acp-shim.cjs` + `scripts/zcode-model-patch.cjs` 接入自定义模型；用户手工加的同类 provider 不重复创建 |
 | `admin/lib/anthropic-proxy.js` | 挂在管理后台同端口 `/anthropic-proxy` 的 Anthropic 转发：去掉 Claude Code 的 `x-anthropic-billing-header` 块，再转发到真实上游 |
+| `admin/lib/bili.js` | billion-context（bili）压缩代理：配置文件写入（`~/.config/billion-context/billion-context.json`）、health 探测、`/bili/` 前缀 URL 与直连 URL 的互转 |
 | `admin/lib/browser.js` | CDP 探测、`chrome-devtools-mcp` 管理、四个 agent 的 MCP 配置写入/清理、T3 浏览器状态 |
 | `admin/lib/agents.js` | Agent/工具版本查询与 npm 更新 |
 | `admin/lib/multica.js` | Multica CLI 封装（config/login/daemon） |
@@ -210,6 +211,9 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
 6. `init.sh`：在 `CONFIG_DIR` 下建对应目录并设置权限。
 7. 更新 `README.md`、本文件和后台 UI 的说明。
 8. 在 `CHANGELOG.md` 追加一条记录。
+9. 上下文压缩（billion-context / bili）：端点改写只走 `admin/lib/models.js` 与
+   `admin/lib/bili.js`，不要在单个 agent 的写入点单独拼 `/bili/` 前缀；bili 面板
+   无鉴权，`bili.host` 默认保持 `127.0.0.1`。
 
 ### 新增后台 API
 
