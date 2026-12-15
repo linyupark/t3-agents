@@ -27,6 +27,24 @@
   上下文行为维持 OpenCode 原状；Pi 的 `contextWindow` 同理只透传已填的值（>0），
   不填让 Pi 用自己的默认 128000。
 
+### 管理后台/脚本源码改为挂载，改代码不再需要重建镜像
+
+- **背景**：compose 原本只挂配置和工作区，源码全部打进镜像（`/opt/agent-hub`），
+  每次改 admin/ 脚本都要 `git pull` + 重新 build，而运行环境（agent CLI、依赖）
+  几乎不变。
+- **做法**：compose 新增只读挂载——`admin/server.js`、`admin/lib`、`admin/public`
+  对应镜像内的同名路径；`scripts/` 整目录挂到 `/opt/agent-hub/bin`
+  （zcode-acp-shim.cjs 用 `__dirname` 找同目录的 zcode-model-patch.cjs，
+  整目录挂载保持两个文件同目录）；`scripts/harden_t3.sh` 和 `entrypoint.sh`
+  单文件挂载。根目录用 `${HUB_SOURCE_DIR:-.}`，默认即 compose 文件所在的仓库检出。
+- **升级流程**：`git pull` + `docker compose restart`（restart 会重跑 entrypoint，
+  挂载内容即时生效）。仍需 build 的场景：改 `Dockerfile`、`admin/package.json`
+  （依赖）、基础镜像。`docker compose restart` 不会重新解析 compose，改挂载/端口
+  / .env 仍要 `down && up -d`。
+- **注意**：镜像里的同名源码副本保留（挂载失效时兜底）；server.js 对 `APP_DIR`
+  只有读操作（public/index.html），harden_t3.sh 的运行时输出写 /etc/t3code，
+  都不在只读挂载范围内，无写入冲突。
+
 ## 2026-12-14
 
 ### billion-context（bili）上下文压缩代理接入

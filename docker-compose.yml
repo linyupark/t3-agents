@@ -31,6 +31,19 @@ services:
       # 共享工作区（agent 在这里读写代码）
       - ${WORKSPACE_DIR:-./workspace}:/workspace
 
+      # 源码挂载（只读）：管理后台和脚本改动 git pull 后 docker compose restart
+      # 即可生效，不用重建镜像；只有依赖（admin/package.json）或 Dockerfile /
+      # 基础镜像变化才需要 docker compose up -d --build。
+      # HUB_SOURCE_DIR 默认是 compose 文件所在目录（即本仓库检出）。
+      - ${HUB_SOURCE_DIR:-.}/entrypoint.sh:/entrypoint.sh:ro
+      - ${HUB_SOURCE_DIR:-.}/admin/server.js:/opt/agent-hub/server.js:ro
+      - ${HUB_SOURCE_DIR:-.}/admin/lib:/opt/agent-hub/lib:ro
+      - ${HUB_SOURCE_DIR:-.}/admin/public:/opt/agent-hub/public:ro
+      # zcode-acp-shim.cjs 用 __dirname 找同目录的 zcode-model-patch.cjs，
+      # 所以 scripts 整目录挂到镜像里的 bin/，两个文件保持同目录。
+      - ${HUB_SOURCE_DIR:-.}/scripts:/opt/agent-hub/bin:ro
+      - ${HUB_SOURCE_DIR:-.}/scripts/harden_t3.sh:/opt/agent-hub/harden_t3.sh:ro
+
       # 各 agent 配置持久化
       - ${CONFIG_DIR:-./config}/codex:/root/.codex
       - ${CONFIG_DIR:-./config}/claude:/root/.claude

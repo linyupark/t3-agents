@@ -137,6 +137,12 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
 - 修改安装开关、想从镜像重新灌包：`docker compose down -v`（只删这两个命名卷，不影响 bind mount）。
 - Compose 需要 ≥ 2.24（`env_file` 的 `required: false`）。
 - 不要把宿主机的 `docker.sock` 挂进来。
+- **源码是只读 bind mount，不是镜像内容**：compose 把 `admin/server.js`、`admin/lib`、
+  `admin/public`、`scripts/`（挂到 `/opt/agent-hub/bin`，zcode-acp-shim.cjs 靠
+  `__dirname` 找同目录的 zcode-model-patch.cjs）、`scripts/harden_t3.sh` 和
+  `entrypoint.sh` 挂进容器。改这些代码 `git pull` + `docker compose restart` 即可；
+  只有 `Dockerfile`、`admin/package.json`（依赖）或基础镜像变化才需要
+  `docker compose up -d --build`。镜像内的同名副本只是挂载失效时的兜底。
 
 ### 7. `.env`、宿主机路径与端口
 
@@ -146,6 +152,7 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
 |---|---|---|
 | `WORKSPACE_DIR` | `./workspace` | 宿主机工作区，挂到 `/workspace` |
 | `CONFIG_DIR` | `./config` | 宿主机配置/缓存/日志根目录 |
+| `HUB_SOURCE_DIR` | `.` | 源码挂载根；默认是 compose 文件所在目录（本仓库检出） |
 | `T3_PORT` / `T3_BIND` | `3773` / `0.0.0.0` | `t3 serve --host/--port` |
 | `ADMIN_PORT` / `ADMIN_BIND` | `3774` / `0.0.0.0` | Hono 监听地址 |
 | `CDP_URL` | `http://127.0.0.1:16002` | 后台首次启动的默认 CDP 地址；保存过设置后以 `settings.json` 为准 |

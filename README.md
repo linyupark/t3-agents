@@ -18,7 +18,7 @@ docker compose up -d --build
 
 ## 配置（.env）
 
-`./init.sh` 会在 `.env` 不存在时从 `.env.example` 复制一份。Compose 用 `.env` 做 `${VAR}` 插值，所以改完要执行 `docker compose up -d` 重建容器；`docker compose restart` 不会应用新的挂载和端口。改了 `Dockerfile`、`entrypoint.sh` 或 `admin/` 代码则要带 `--build` 重新构建镜像。改过 `WORKSPACE_DIR` / `CONFIG_DIR` 后还要重跑一次 `./init.sh`，让新目录和权限先就位，避免 Docker 以 root 自动创建；只改端口不用重跑。
+`./init.sh` 会在 `.env` 不存在时从 `.env.example` 复制一份。Compose 用 `.env` 做 `${VAR}` 插值，所以改完要执行 `docker compose up -d` 重建容器；`docker compose restart` 不会应用新的挂载和端口。管理后台和脚本源码（`admin/`、`scripts/`、`entrypoint.sh`）以只读方式挂载进容器，`git pull` 后 `docker compose restart` 即可生效；只有改了 `Dockerfile`、`admin/package.json`（依赖）或基础镜像才需要 `--build` 重新构建。改过 `WORKSPACE_DIR` / `CONFIG_DIR` 后还要重跑一次 `./init.sh`，让新目录和权限先就位，避免 Docker 以 root 自动创建；只改端口不用重跑。
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
@@ -353,10 +353,13 @@ T3 自己的预览浏览器：
 ## 常用命令
 
 ```bash
-# 重建镜像
+# 重建镜像（改了 Dockerfile / admin/package.json 依赖 / 基础镜像时）
 docker compose up -d --build
 
-# 只重启容器（不重建镜像，不会重装 agent；改了 Dockerfile / entrypoint / admin 代码要用 --build）
+# 改 admin/ scripts/ entrypoint.sh 代码：先 git pull，再重启即可生效
+docker compose restart
+
+# 应用新的挂载、端口或 .env 改动（restart 不会重新解析 compose）
 docker compose down && docker compose up -d
 
 # 查看日志（路径按默认 CONFIG_DIR=./config）
