@@ -155,7 +155,7 @@ function modelsSignature(models) {
       profile.defaultModel,
       profile.fastModel,
       (profile.models || [])
-        .map((model) => `${model.id}:${model.vision ? 1 : 0}:${model.reasoning ? 1 : 0}:${(model.efforts || []).join('+')}:${model.name || ''}`)
+        .map((model) => `${model.id}:${model.vision ? 1 : 0}:${model.reasoning ? 1 : 0}:${(model.efforts || []).join('+')}:${model.name || ''}:${Number(model.maxTokens) > 0 ? model.maxTokens : ''}`)
         .join(','),
       profile.contextWindow || 0,
       profile.openaiApi,

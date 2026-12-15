@@ -148,6 +148,8 @@ function writeDshPatch(file, profile, warnings, bili) {
     if (efforts && efforts.length) {
       entry.reasoningEfforts = Object.fromEntries(efforts.map((effort) => [effort, effort]));
     }
+    // pi-ai 自定义模型支持 maxTokens（packages/ai/src/types.ts），不写则用其默认值。
+    if (Number(model.maxTokens) > 0) entry.maxTokens = model.maxTokens;
     return entry;
   });
 
@@ -242,19 +244,29 @@ function mergeEfforts(left, right) {
 }
 
 // 配置里的模型条目：id 是发给网关的真实模型 ID；name 只影响显示；
-// vision 表示该模型接受图片输入；efforts 是该模型实际支持的思考等级。
+// vision 表示该模型接受图片输入；efforts 是该模型实际支持的思考等级；
+// maxTokens 是可选的最大输出 token 上限，留空表示各 agent 用自己的默认值。
 // reasoning 是旧字段，保留兼容：有 efforts 时自动视为支持推理。
 function normalizeModelEntry(raw, profileId) {
   const id = String(raw?.id ?? raw ?? '').trim();
   if (!id) return null;
   if (!MODEL_RE.test(id)) fail(`配置 ${profileId} 的模型 ID 不合法: ${id}`);
   const efforts = normalizeEfforts(raw?.efforts, profileId, id);
+  const maxTokensRaw = raw?.maxTokens;
+  let maxTokens;
+  if (maxTokensRaw !== undefined && maxTokensRaw !== null && String(maxTokensRaw).trim() !== '') {
+    maxTokens = Math.floor(Number(maxTokensRaw));
+    if (!Number.isFinite(maxTokens) || maxTokens <= 0) {
+      fail(`配置 ${profileId} 的模型 ${id} 输出上限不合法: ${maxTokensRaw}（应为正整数）`);
+    }
+  }
   return {
     id,
     name: String(raw?.name || '').trim(),
     vision: raw?.vision === true,
     reasoning: raw?.reasoning === true || efforts.length > 0,
     efforts,
+    ...(maxTokens ? { maxTokens } : {}),
   };
 }
 
@@ -340,6 +352,7 @@ export function normalizeModels(input) {
       existing.vision = existing.vision || entry.vision;
       existing.reasoning = existing.reasoning || entry.reasoning || existing.efforts.length > 0;
       existing.name = existing.name || entry.name;
+      existing.maxTokens = existing.maxTokens || entry.maxTokens;
     };
     addModel(normalizeModelEntry({ id: profile.defaultModel }, profile.id));
     addModel(normalizeModelEntry({ id: profile.fastModel }, profile.id));
@@ -407,6 +420,7 @@ function modelEntries(profile) {
       vision: entry?.vision === true,
       reasoning: entry?.reasoning === true || (Array.isArray(entry?.efforts) && entry.efforts.length > 0),
       efforts: Array.isArray(entry?.efforts) ? [...entry.efforts] : [],
+      ...(Number(entry?.maxTokens) > 0 ? { maxTokens: Math.floor(Number(entry.maxTokens)) } : {}),
     });
   }
   return list;
@@ -461,6 +475,7 @@ export function zcodeModelCatalog(profile, warnings = []) {
         Number(profile?.contextWindow) > 0
           ? Number(profile.contextWindow)
           : ZCODE_DEFAULT_CONTEXT,
+      ...(Number(model.maxTokens) > 0 ? { maxTokens: model.maxTokens } : {}),
     });
   }
   const wanted = [profile?.defaultModel, profile?.fastModel]
@@ -489,7 +504,8 @@ function zcodeProviderModelRule(model) {
       optionSpecs: {
         // 引擎要求每个模型至少有一个 reasoning level；后台没填时用 high。
         reasoningLevel: { values: efforts, map: ZCODE_REASONING_MAP },
-        maxOutputTokens: { max: ZCODE_MAX_OUTPUT_TOKENS },
+        // 后台为模型配置了 maxTokens 时用它，否则维持 128000 的默认上限。
+        maxOutputTokens: { max: Number(model.maxTokens) > 0 ? model.maxTokens : ZCODE_MAX_OUTPUT_TOKENS },
       },
     },
   };
@@ -754,6 +770,7 @@ export function applyModelConfig(models, bili = null) {
       'ANTHROPIC_MODEL',
       'ANTHROPIC_SMALL_FAST_MODEL',
       'CLAUDE_CODE_MAX_CONTEXT_TOKENS',
+      'CLAUDE_CODE_MAX_OUTPUT_TOKENS',
     ];
     settings.env = settings.env && typeof settings.env === 'object' ? settings.env : {};
     const profile = assigned('claude');
@@ -785,6 +802,10 @@ export function applyModelConfig(models, bili = null) {
       // 自定义模型 ID 不在 Claude Code 的内置清单里；显式声明窗口，避免它按 1M 猜测。
       if (profile.contextWindow) settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(profile.contextWindow);
       else delete settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
+      // Claude Code 对未知模型默认 32000 输出 token；默认模型配置了 maxTokens 就透传。
+      const claudeDefault = profile.models.find((model) => model.id === profile.defaultModel);
+      if (Number(claudeDefault?.maxTokens) > 0) settings.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(claudeDefault.maxTokens);
+      else delete settings.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS;
       settings.__agentHub = { ...(settings.__agentHub || {}), claudeProfile: profile.id };
       writeJson(file, settings, 0o600);
       written.push('~/.claude/settings.json');
@@ -907,6 +928,9 @@ export function applyModelConfig(models, bili = null) {
           model.id,
           {
             name: model.name || model.id,
+            // OpenCode 模型条目支持 limit:{context,output}（config.json schema 的
+            // Config.ModelEncoded）；只写后台明确配置的输出上限。
+            ...(Number(model.maxTokens) > 0 ? { limit: { output: model.maxTokens } } : {}),
             // OpenCode 用 capabilities.input 判断模型能否接收图片；不写则按纯文本处理。
             ...(model.vision ? { capabilities: { input: ['text', 'image'] } } : {}),
             // OpenCode 的 variant 会作为 T3 的等级选项；settings.reasoningEffort
@@ -979,6 +1003,10 @@ export function applyModelConfig(models, bili = null) {
         models: modelEntries(profile).map((model) => ({
           id: model.id,
           name: model.name || model.id,
+          // Pi 自定义模型默认 maxTokens=16384、contextWindow=128000（model-config.ts），
+          // 显式写入后台配置的值，避免思考模式打满默认输出上限被截断。
+          ...(Number(model.maxTokens) > 0 ? { maxTokens: model.maxTokens } : {}),
+          ...(Number(profile.contextWindow) > 0 ? { contextWindow: profile.contextWindow } : {}),
           // Pi 的自定义模型默认按纯文本处理；显式写 image 才会把图片传给模型。
           ...(model.vision ? { input: ['text', 'image'] } : {}),
           // T3 的 Pi 驱动会读 reasoning 和 thinkingLevelMap；后者用来隐藏

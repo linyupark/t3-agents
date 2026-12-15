@@ -95,7 +95,7 @@
   .profile-head strong { font-size: 13px; }
   .models-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 12px 0 2px; }
   .models-head label { margin: 0; }
-  .model-row { display: grid; grid-template-columns: 1.3fr .9fr 1.2fr auto auto; gap: 8px; align-items: center; margin-top: 6px; }
+  .model-row { display: grid; grid-template-columns: 1.3fr .9fr 1.2fr .8fr auto auto; gap: 8px; align-items: center; margin-top: 6px; }
   .model-row input[type="checkbox"] { width: auto; }
   .model-flags { display: flex; gap: 10px; }
   .model-check { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--text); font-size: 12px; white-space: nowrap; }
@@ -436,7 +436,7 @@ function reasoningCheck(checked, dataName) {
 }
 
 // 默认 / 快速模型没有独立的“更多模型”行，能力开关和等级输入放在字段下面。
-function modelExtras({ vision, reasoning, efforts, prefix }) {
+function modelExtras({ vision, reasoning, efforts, maxTokens, prefix }) {
   const wrap = document.createElement('div');
   wrap.className = 'model-extras';
   wrap.append(
@@ -451,7 +451,19 @@ function modelExtras({ vision, reasoning, efforts, prefix }) {
   input.title = '该模型实际支持的思考等级，逗号分隔；留空表示不指定';
   input.value = (efforts || []).join(',');
   wrap.appendChild(input);
+  wrap.appendChild(maxTokensInput(maxTokens, 'f', `${prefix}Maxtokens`));
   return wrap;
+}
+
+// 输出上限输入框：留空表示该 agent 用自己的默认值（如 Pi 的 16384）。
+function maxTokensInput(value, dataAttr, dataName) {
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.dataset[dataAttr] = dataName;
+  input.placeholder = '输出上限';
+  input.title = '最大输出 token 数；留空表示用 agent 默认值（如 Pi 16384）。思考模式输出大时建议调高。';
+  input.value = Number(value) > 0 ? String(value) : '';
+  return input;
 }
 
 function parseEfforts(value) {
@@ -484,6 +496,8 @@ function appendModelRow(container, entry) {
   efforts.title = '该模型实际支持的思考等级，逗号分隔；留空表示不指定';
   efforts.value = Array.isArray(entry.efforts) ? entry.efforts.join(',') : '';
 
+  const maxTokens = maxTokensInput(entry.maxTokens, 'm', 'maxtokens');
+
   const flags = document.createElement('div');
   flags.className = 'model-flags';
   for (const [key, label] of [['vision', '视觉'], ['reasoning', '推理']]) {
@@ -503,7 +517,7 @@ function appendModelRow(container, entry) {
   remove.textContent = '删除';
   remove.onclick = () => row.remove();
 
-  row.append(id, name, efforts, flags, remove);
+  row.append(id, name, efforts, maxTokens, flags, remove);
   container.appendChild(row);
 }
 
@@ -575,12 +589,14 @@ function renderProfiles() {
         vision: defaultEntry.vision === true,
         reasoning: defaultEntry.reasoning === true,
         efforts: defaultEntry.efforts,
+        maxTokens: defaultEntry.maxTokens,
         prefix: 'default',
       })),
       field('快速模型 ID（可选）', 'text', profile.fastModel, 'fastModel', undefined, modelExtras({
         vision: fastEntry.vision === true,
         reasoning: fastEntry.reasoning === true,
         efforts: fastEntry.efforts,
+        maxTokens: fastEntry.maxTokens,
         prefix: 'fast',
       })),
     );
@@ -669,12 +685,14 @@ function collectProfiles() {
     const list = [...el.querySelectorAll('[data-model-row]')]
       .map((row) => {
         const efforts = parseEfforts(row.querySelector('[data-m="efforts"]').value);
+        const maxTokensValue = Number(row.querySelector('[data-m="maxtokens"]').value);
         return {
           id: row.querySelector('[data-m="id"]').value.trim(),
           name: row.querySelector('[data-m="name"]').value.trim(),
           vision: row.querySelector('[data-m="vision"]').checked,
           reasoning: row.querySelector('[data-m="reasoning"]').checked || efforts.length > 0,
           efforts,
+          ...(maxTokensValue > 0 ? { maxTokens: Math.floor(maxTokensValue) } : {}),
         };
       })
       .filter((model) => model.id);
@@ -689,11 +707,12 @@ function collectProfiles() {
       existing.vision = existing.vision || entry.vision;
       existing.reasoning = existing.reasoning || entry.reasoning;
       existing.efforts = [...new Set([...(existing.efforts || []), ...entry.efforts])];
+      existing.maxTokens = existing.maxTokens || entry.maxTokens;
       if (!existing.name) existing.name = entry.name;
     };
-    for (const [id, vision, reasoning, efforts] of [
-      [defaultModel, checked('defaultVision'), checked('defaultReasoning'), parseEfforts(value('defaultEfforts'))],
-      [fastModel, checked('fastVision'), checked('fastReasoning'), parseEfforts(value('fastEfforts'))],
+    for (const [id, vision, reasoning, efforts, maxTokens] of [
+      [defaultModel, checked('defaultVision'), checked('defaultReasoning'), parseEfforts(value('defaultEfforts')), Number(value('defaultMaxtokens')) || 0],
+      [fastModel, checked('fastVision'), checked('fastReasoning'), parseEfforts(value('fastEfforts')), Number(value('fastMaxtokens')) || 0],
     ]) {
       if (!id) continue;
       mergeInto({
@@ -702,6 +721,7 @@ function collectProfiles() {
         vision,
         reasoning: reasoning || efforts.length > 0,
         efforts,
+        ...(maxTokens > 0 ? { maxTokens: Math.floor(maxTokens) } : {}),
       });
     }
 

@@ -3,6 +3,30 @@
 按时间倒序记录本项目的改动、部署方式和踩过的坑。改完代码请在这里追加一条，
 并同步更新 `README.md` / `AGENTS.md`，避免后续 agent 从旧文档得出错误结论。
 
+## 2026-12-15
+
+### 模型配置新增每模型“输出上限”（maxTokens）
+
+- **背景**：Pi 对自定义模型默认 `maxTokens=16384`（`packages/coding-agent/src/core/model-config.ts`），
+  思考 token 和答案共享这个上限，最大思考模式下很容易打满，报
+  "pi response was cut off at the model's output length limit"。后台之前只配置了
+  上下文窗口，各 agent 的输出上限全部落在各自的默认值上。
+- **后台**：模型条目新增可选 `maxTokens`（正整数，留空=不设置；`normalizeModelEntry`
+  解析校验，重复 id 合并时取先出现的非空值），管理页“更多模型”行和默认/快速模型的
+  能力行都加了“输出上限”输入框；`modelsSignature` 把 `maxTokens` 纳入变更检测，
+  改动后会触发 T3 重启。
+- **各 agent 写入**（`admin/lib/models.js`）：
+  - Pi：models.json 条目写 `maxTokens`，并顺带把配置里的“上下文窗口”写成 `contextWindow`；
+  - dsh：pi-ai provider 的模型条目写 `maxTokens`（`packages/ai/src/types.ts` 支持）；
+  - OpenCode：模型条目写 `limit.output`（config.json schema 的 `Config.ModelEncoded`）；
+  - ZCode：zai-api 规则的 `maxOutputTokens.max` 用模型 `maxTokens`，没填维持 128000；
+  - Claude：按默认模型的 `maxTokens` 写 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`
+    （Claude 对未知模型默认 32000），加入 env 管理列表，取消分配时一并清理；
+  - Codex：模型目录没有输出上限字段，无法配置（README 已说明）。
+- **踩坑**：OpenCode 的 `limit.context` 没有顺手写——只写后台明确配置的输出上限，
+  上下文行为维持 OpenCode 原状；Pi 的 `contextWindow` 同理只透传已填的值（>0），
+  不填让 Pi 用自己的默认 128000。
+
 ## 2026-12-14
 
 ### billion-context（bili）上下文压缩代理接入

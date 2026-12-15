@@ -102,7 +102,7 @@ environment:
 - **T3 配对码**：按钮执行 `t3 pair`，解析配对链接并生成二维码；如果 T3 刚重启导致命令失败，会自动回退到 `t3.log` 里最后一次 `Pairing URL:`；另有“重启 T3”按钮；
 - **Agent 版本**：列出已安装/最新版本，逐个更新；
 - **浏览器 / CDP**：给所有 agent 统一配置外部 Chrome CDP，测试连接，安装/更新 `chrome-devtools-mcp`；
-- **第三方模型**：一份配置分配给多个 agent，支持任意多个模型，以及每个模型的“视觉”和“思考等级”能力标记（不同模型可以配置不同等级）；自动生成各自配置文件；
+- **第三方模型**：一份配置分配给多个 agent，支持任意多个模型，以及每个模型的“视觉”、“思考等级”和“输出上限”标记（不同模型可以配置不同等级）；自动生成各自配置文件；
 - **Multica**：保存 server_url/app_url/token，登录、启停 daemon、看日志；
 - **日志**：T3 / Multica / 管理后台三个来源。
 
@@ -126,7 +126,7 @@ environment:
 - **Claude Code 只能接 Anthropic 兼容端点**；它的 SDK 会自己在 baseUrl 后追加 `/v1/messages`，所以 `ANTHROPIC_BASE_URL` 不要再带末尾的 `/v1`（后台会自动去掉并打警告）；
 - 协议可以选 **“同一配置同时支持两者”**：同一个配置里 OpenAI 用 `baseUrl`，Claude 用 `anthropicBaseUrl`（留空则自动去掉 `baseUrl` 末尾的 `/v1`），不需要为同一个网关建两份配置；
 - Claude Code 的请求里有一个第三方网关可能拒绝的 `x-anthropic-billing-header:` 块（`llms.zj-qq.cn` 会返回 400 `Illegal API invocation from an unapproved channel`）。后端在管理后台同一个端口上挂了 `/anthropic-proxy` 转发路径（`ANTHROPIC_BASE_URL` 形如 `http://127.0.0.1:${ADMIN_PORT}/anthropic-proxy`，默认 3774），去掉该块后再发给上游；不需要额外端口，`CLAUDE_PROXY=0` 可关闭；
-- 自定义模型 ID 不在 Claude Code 内置清单里时，用配置里的“上下文窗口”写入 `CLAUDE_CODE_MAX_CONTEXT_TOKENS`，避免 Claude 按 1M 猜测；
+- 自定义模型 ID 不在 Claude Code 内置清单里时，用配置里的“上下文窗口”写入 `CLAUDE_CODE_MAX_CONTEXT_TOKENS`，避免 Claude 按 1M 猜测；默认模型配置了“输出上限”时同步写入 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`（Claude 对未知模型默认 32000，会被网关截断）；
 - **Codex 目前只支持 OpenAI Responses**（`wire_api = "responses"`），Chat Completions-only 的网关无法给 Codex 用；
 - Codex 的 key 通过环境变量 `AGENT_HUB_CODEX_KEY` 注入，所以新增、换 key 或**取消** Codex 分配时，后台都会重启 T3（以及正在运行的 Multica daemon），避免残留旧 key；
 - 给 Claude/Codex 分配了协议不兼容的配置时，会打警告并清掉后台之前写入的配置，不会继续沿用旧端点；
@@ -138,6 +138,7 @@ environment:
   - Claude 在 T3 设置的 `customModels` 里生成 `effort` 选项，显式等级优先，没填时取网关 `/v1/models` 的 `reasoning_efforts`；
   - Codex 写 `model_catalog_json` 里的 `supported_reasoning_levels`，没填时沿用 Codex 模板能力；
   - 各 agent 只接受自己支持的等级（Claude：`low/medium/high/xhigh/max`；Pi：`off/minimal/low/medium/high/xhigh/max`；Codex：`low/medium/high/xhigh/max/ultra`），其它值会被忽略并在保存结果里提示；OpenCode 按填写值原样生成 variant。
+- 每个模型可以填写 **“输出上限”**（最大输出 token 数，留空用各 agent 默认值）：Pi 写 models.json 条目的 `maxTokens`（Pi 默认 16384，思考 token 和答案共享这个上限，高思考等级容易被截断）、`contextWindow` 取配置里的“上下文窗口”；dsh 的 pi-ai 模型写 `maxTokens`；OpenCode 写 `limit.output`；ZCode 写 zai-api 规则的 `maxOutputTokens.max`（默认 128000）；Claude 按默认模型写 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`。Codex 的模型目录没有输出上限字段，无法配置。
 - **Claude 的额外模型写进 T3 自己的设置**：`$T3CODE_HOME/userdata/settings.json` 的 `providerInstances.claudeAgent.config.customModels`（默认 `~/.t3/userdata/settings.json`）。T3 的 Claude 选择器只认这里，`ANTHROPIC_MODEL` 只决定主模型；该字段由后台整体管理；T3 会在下次 provider 状态刷新时读取，保存模型配置时后台也会重启 T3；
 - **Codex 的自定义模型会出现在 T3 选择器里**：后台写入 `~/.codex/agenthub-models.json` 并设置 `model_catalog_json`，条目由 `codex debug models --bundled` 生成（目录需要完整的 instructions，手写容易缺字段）；
 - **DeepSeek (dsh) 的 key 走环境变量**：`AGENT_HUB_DSH_KEY` 经 supervisor 注入 dsh 进程（pi-ai route 的 `apiKeyEnv` 指向它），不落盘；新增、换 key 或取消 dsh 分配时后台会重启 T3（和 Codex key 同逻辑）；
