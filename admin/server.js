@@ -13,7 +13,7 @@ import {
   probeCdp,
 } from './lib/browser.js';
 import { ANTHROPIC_PROXY_PATH, AnthropicProxy } from './lib/anthropic-proxy.js';
-import { biliStatus, biliVersion, ensureBiliConfig } from './lib/bili.js';
+import { biliHealth, biliStatus, biliVersion, ensureBiliConfig } from './lib/bili.js';
 import { applyModelConfig, normalizeModels, redactModels } from './lib/models.js';
 import { applyT3ClaudeModels } from './lib/t3-models.js';
 import { applyT3AcpProviders } from './lib/t3-providers.js';
@@ -284,11 +284,14 @@ app.put('/api/bili', async (c) => {
 
     const result = next.enabled ? ensureBiliConfig(settings) : { written: false, file: '' };
     syncBiliCommand();
-    if (next.enabled && result.written && biliProc.isRunning()) {
-      await biliProc.restart();
-    } else if (next.enabled && !biliProc.isRunning()) {
-      biliProc.start();
-    } else if (!next.enabled) {
+    if (next.enabled) {
+      if (!biliProc.isRunning()) {
+        biliProc.start();
+      } else if (result.written || !(await biliHealth(next.host, next.port)).ok) {
+        // 配置变化，或进程虽在（可能卡在内核等待）但 health 不通，都重启一次。
+        await biliProc.restart();
+      }
+    } else {
       await biliProc.stop();
     }
 

@@ -5,6 +5,32 @@
 
 ## 2026-12-16
 
+### 修复 bili 子进程卡死后 supervisor 无法再拉起（以及 bili 开启后无法对话的排查）
+
+- **背景**：容器内存上限被设为 3 GiB（swap=0），超大上下文请求下 cgroup 记录
+  12 次 `oom_kill`：bili 被 SIGKILL 多次、T3 也退出过 137。之后 bili 进程
+  （pid 191784，启动于 15:17:14）卡在内核不可中断等待（`wchan=__cv_broadcast`，
+  ZFS 卷上的 `index.db` 读取），SIGKILL 无法立即生效。旧 `ManagedProcess.stop()`
+  8 秒超时后仍保留 `this.child` 引用，`isRunning()` 恒为 true：`start()` 直接
+  返回 false，`restart()` 也拉不起新进程；`PUT /api/bili` 在配置未变
+  （`written=false`）时又跳过了启动分支。表现为后台反复开关 bili 都没用，
+  8787 无监听，开启 bili 后所有请求失败，只能关掉 bili 走直连才能对话。
+- **另外**：宿主机部署目录当时落后于仓库，运行中的管理后台还是旧版
+  `anthropic-proxy.js`（缺 `8b8d84b` 的保留上游协议修复），所以即使 bili 跑起来，
+  Claude 请求也会被转发到 `api.anthropic.com` 返回 404。改完要 `git pull` 并
+  重启容器才能真正生效，管理进程不重启不会加载磁盘上的新代码。
+- **修复**：`ManagedProcess` 在 `stop()` 超时后把仍存活的子进程记为
+  `signal=SIGKILL` 的 `lastExit` 并解除 `this.child` 引用、关闭日志流；
+  `isRunning()` 改为检查子进程真实存活（`exitCode`/`signalCode` 均为空），
+  `start()` 清掉已退出但未处理的引用，`status()` 对非运行状态不再返回 pid/uptime。
+  `PUT /api/bili` 改为：启用时只要不在运行就 `start()`，运行中且配置有变化或
+  health 探测不通就 `restart()`；关闭时 `stop()`。D 状态进程只能靠重建/重启容器清除。
+- **运维提示**：`.env` 的 `MEM_LIMIT` 应从 3g 调到 6g 并用
+  `docker compose up -d` 重建容器（`restart` 不重新读取内存上限，也清不掉
+  D 状态进程）；上下文窗口方面 bili 的 `modelContextLimit` 只是未知模型的兜底，
+  已识别模型（如 `cn:deepseek-v4.1-flash`）仍按注册表 1M 计算，需要更早压缩应改
+  bili Web UI 的 `compress.modelContextLimit` / `compress.maxContextLimit`。
+
 ### 修复 DeepSeek Harness (dsh) 在 T3 中显示版本 v0.0.1
 
 - **背景**：dsh 的 ACP 层（`@deepseek-ai/dsh-acp` 的 `initialize`）把

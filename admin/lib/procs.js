@@ -97,6 +97,10 @@ export class ManagedProcess {
     }
   }
 
+  _alive(child = this.child) {
+    return Boolean(child) && child.exitCode === null && child.signalCode === null;
+  }
+
   _scheduleRestart() {
     if (!this.desired || this.opts.restart === false) return;
     const delay = Math.min(this.restartDelay, 30000);
@@ -110,6 +114,8 @@ export class ManagedProcess {
 
   start() {
     this.desired = true;
+    // 已退出但 exit 事件尚未处理的旧子进程不能挡住重新启动。
+    if (this.child && !this._alive(this.child)) this.child = null;
     if (this.child) return false;
 
     clearTimeout(this.timer);
@@ -193,6 +199,19 @@ export class ManagedProcess {
       });
       this._killGroup('SIGTERM', pid);
     });
+    // 超时后子进程可能卡在不可中断的内核等待（D 状态），SIGKILL 也无法让它
+    // 立刻退出。此时必须解除引用，否则 isRunning() 永远为真，之后 start()/
+    // restart() 都会被这个僵尸引用挡住，服务再也拉不起来。
+    if (this.child === child) {
+      if (this._alive(child)) {
+        this.lastExit = { code: null, signal: 'SIGKILL', at: Date.now() };
+        this._line('admin', 'stop timeout: child still alive after SIGKILL, detaching');
+      } else {
+        this.lastExit = { code: child.exitCode, signal: child.signalCode, at: Date.now() };
+      }
+      this.child = null;
+      this._closeLog();
+    }
     this.state = 'stopped';
   }
 
@@ -203,7 +222,7 @@ export class ManagedProcess {
   }
 
   isRunning() {
-    return Boolean(this.child);
+    return this._alive(this.child);
   }
 
   tail(count = 200) {
@@ -211,12 +230,13 @@ export class ManagedProcess {
   }
 
   status() {
+    const running = this.isRunning();
     return {
       name: this.name,
       state: this.state,
-      pid: this.child?.pid ?? null,
+      pid: running ? this.child.pid : null,
       startedAt: this.startedAt,
-      uptimeSec: this.startedAt && this.child ? Math.floor((Date.now() - this.startedAt) / 1000) : 0,
+      uptimeSec: this.startedAt && running ? Math.floor((Date.now() - this.startedAt) / 1000) : 0,
       lastExit: this.lastExit,
       spawnError: this.spawnError,
     };
