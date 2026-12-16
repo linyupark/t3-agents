@@ -3,6 +3,17 @@
 按时间倒序记录本项目的改动、部署方式和踩过的坑。改完代码请在这里追加一条，
 并同步更新 `README.md` / `AGENTS.md`，避免后续 agent 从旧文档得出错误结论。
 
+## 2026-12-16
+
+### 修复 Claude 经 bili 转发时上游协议被剥掉
+
+- **背景**：`AnthropicProxy` 拼 bili 的 `/bili/anthropic/<上游>` 路径时去掉了
+  `http://` / `https://`。bili 把没有协议的路径当成 Anthropic 官方站点的相对路径，
+  转发到 `https://api.anthropic.com` 并返回 404，Claude 于是报模型不存在或不可访问。
+- **修复**：构造 bili 目标 URL 时保留完整上游地址，让 bili 能按实际协议和主机转发。
+- **验证**：用 Claude 当前配置的模型通过 `http://127.0.0.1:3774/anthropic-proxy`
+  请求，确认 bili 将请求转发到配置的第三方网关并返回 200。
+
 ## 2026-12-15
 
 ### 模型配置新增每模型“输出上限”（maxTokens）

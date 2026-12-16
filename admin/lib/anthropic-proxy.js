@@ -114,7 +114,7 @@ export class AnthropicProxy {
     let target;
     try {
       target = new URL(this.biliOrigin
-        ? `${this.biliOrigin}/bili/anthropic/${this.target.replace(/^https?:\/\//, '')}`
+        ? `${this.biliOrigin}/bili/anthropic/${this.target}`
         : this.target);
     } catch {
       return errorResponse(502, 'Anthropic proxy target is not a valid URL.');
