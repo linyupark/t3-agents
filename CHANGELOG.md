@@ -5,6 +5,21 @@
 
 ## 2026-12-16
 
+### 修复 DeepSeek Harness (dsh) 在 T3 中显示版本 v0.0.1
+
+- **背景**：dsh 的 ACP 层（`@deepseek-ai/dsh-acp` 的 `initialize`）把
+  `agentInfo.version` 写死成 `0.0.1`，而实际安装的 `@deepseek-ai/dsh` 是
+  `0.3.0-rc.1`；T3 直接展示 ACP 握手返回的版本，因此智能体页面显示 v0.0.1。
+- **修复**：新增 `scripts/dsh-acp-shim.cjs` 作为 stdio 透传代理，只在
+  `initialize` 响应里把 `deepseek-harness-acp` 的 version 替换成已安装包的
+  `package.json` 版本（兜底跑 `dsh --version`）；`entrypoint.sh` 在
+  `/root/.local/bin/dsh` 生成 755 wrapper 转调该 shim，`admin/lib/t3-providers.js`
+  把 `agentHubDsh.config.commandPath` 指向 wrapper。wrapper basename 保持
+  `dsh`，不影响 T3 对 dsh ACP probe 的历史隔离逻辑。
+- **验证**：`initialize` 握手返回 `agentInfo.version: 0.3.0-rc.1`；修改 T3 设置后
+  `~/.t3/caches/agentHubDsh.json` 的 `version` 更新为 `0.3.0-rc.1`，状态仍为
+  `ready`。
+
 ### 修复 ZCode (GLM) 在 T3 里显示“未找到 / Local ACP executable is not available”
 
 - **背景**：compose 把 `scripts/` 只读挂到 `/opt/agent-hub/bin`，如果宿主机文件丢了执行位

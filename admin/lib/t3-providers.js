@@ -27,7 +27,10 @@ export const LOCAL_ACP_PROVIDERS = {
   dsh: {
     instanceId: 'agentHubDsh',
     displayName: 'DeepSeek Harness (dsh)',
-    commandPath: 'dsh',
+    // 用 entrypoint 生成的 wrapper（basename 仍是 dsh，T3 的 probe 历史隔离
+    // 按 ^dsh 识别命令名）：透传 stdio 并把 ACP initialize 的写死版本 0.0.1
+    // 改成已安装 @deepseek-ai/dsh 包的真实版本。
+    commandPath: '/root/.local/bin/dsh',
     commandArgs: ['--profile', 'acp'],
     executables: ['dsh'],
   },

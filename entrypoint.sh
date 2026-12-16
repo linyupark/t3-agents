@@ -25,6 +25,16 @@ exec node /opt/agent-hub/bin/zcode-acp-shim.cjs "$@"
 EOF
 chmod 755 "$ZCODE_ACP_LAUNCHER" 2>/dev/null || true
 
+# DeepSeek Harness (dsh) 的 ACP 版本修正代理：dsh 的 ACP 层把 agentInfo.version
+# 写死成 0.0.1，T3 会一直显示 v0.0.1。wrapper 名为 dsh，保持 T3 对 dsh 的
+# probe 历史隔离逻辑（按 basename ^dsh 识别），shim 透传 stdio 并改写版本号。
+DSH_ACP_LAUNCHER=/root/.local/bin/dsh
+cat > "$DSH_ACP_LAUNCHER" <<'EOF'
+#!/bin/sh
+exec env AGENT_HUB_DSH_WRAPPER=/root/.local/bin/dsh node /opt/agent-hub/bin/dsh-acp-shim.cjs "$@"
+EOF
+chmod 755 "$DSH_ACP_LAUNCHER" 2>/dev/null || true
+
 # /tmp 和 /var/tmp 挂在 workspace 下，保持临时目录语义
 chmod 1777 /tmp /var/tmp 2>/dev/null || true
 
