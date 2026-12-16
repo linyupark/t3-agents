@@ -5,6 +5,20 @@
 
 ## 2026-12-16
 
+### 修复 ZCode (GLM) 在 T3 里显示“未找到 / Local ACP executable is not available”
+
+- **背景**：compose 把 `scripts/` 只读挂到 `/opt/agent-hub/bin`，如果宿主机文件丢了执行位
+  （Windows 检出、拷贝/同步丢 mode 等），T3 的 Local ACP 对 `commandPath` 做 `X_OK` 校验会
+  直接失败，状态显示“未找到 · Local ACP executable is not available on this environment's PATH”。
+  本环境里 `/opt/agent-hub/bin/zcode-acp-shim.cjs` 就是 mode `000` 且挂载为只读，无法 chmod。
+- **修复**：`entrypoint.sh` 在可写的 `/root/.local/bin/zcode-acp-shim.cjs` 生成一个 755 的
+  wrapper（`exec node /opt/agent-hub/bin/zcode-acp-shim.cjs "$@"`，node 只需要读权限）；
+  `admin/lib/t3-providers.js` 把 `agentHubZcode.config.commandPath` 指向该 wrapper，并把
+  迁移判断从 basename 比较改为完整路径比较，已有旧路径会在启动时自动改过来。
+- **验证**：用 wrapper 跑 ACP `initialize` 握手返回 `agentInfo: zcode-agent 1.4.0`；
+  修改 T3 设置后约 20 秒内 `~/.t3/caches/agentHubZcode.json` 变为 `status: ready`、
+  `installed: true`，并列出后台模型（`cn:deepseek-v4.1-flash`、`cn:glm-5.3-flash` 等）。
+
 ### 修复 Claude 经 bili 转发时上游协议被剥掉
 
 - **背景**：`AnthropicProxy` 拼 bili 的 `/bili/anthropic/<上游>` 路径时去掉了

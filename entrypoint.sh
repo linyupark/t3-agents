@@ -14,6 +14,17 @@ mkdir -p \
   /workspace/.multica-workspaces \
   "${DATA_DIR:-/root/.agent-hub}"
 
+# ZCode 的 ACP 启动器：scripts/ 以只读方式挂到 /opt/agent-hub/bin，宿主机文件
+# 可能丢失执行位（Windows 检出、跨文件系统拷贝等），T3 的 Local ACP 会因 X_OK
+# 校验失败显示 “未找到 / Local ACP executable is not available”。这里在可写的
+# PATH 目录放一个稳定可执行的 wrapper，用 node 读取并启动真正的 shim。
+ZCODE_ACP_LAUNCHER=/root/.local/bin/zcode-acp-shim.cjs
+cat > "$ZCODE_ACP_LAUNCHER" <<'EOF'
+#!/bin/sh
+exec node /opt/agent-hub/bin/zcode-acp-shim.cjs "$@"
+EOF
+chmod 755 "$ZCODE_ACP_LAUNCHER" 2>/dev/null || true
+
 # /tmp 和 /var/tmp 挂在 workspace 下，保持临时目录语义
 chmod 1777 /tmp /var/tmp 2>/dev/null || true
 

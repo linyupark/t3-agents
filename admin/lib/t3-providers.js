@@ -17,7 +17,9 @@ export const LOCAL_ACP_PROVIDERS = {
     // ACP 启动器：原生注册后台配置的模型；zcode-agent 升级后结构不兼容时
     // 自动回退到把 GLM id 映射成官方 id，并把默认模型固定到 defaultModel。
     // /opt/agent-hub/package.json 是 "type": "module"，CJS shim 必须用 .cjs。
-    commandPath: '/opt/agent-hub/bin/zcode-acp-shim.cjs',
+    // 指向 entrypoint 在可写目录生成的 wrapper：scripts/ 只读挂载可能丢执行位，
+    // 直接指向 /opt/agent-hub/bin/zcode-acp-shim.cjs 会被 T3 判为不可执行。
+    commandPath: '/root/.local/bin/zcode-acp-shim.cjs',
     commandArgs: [],
     // 识别旧版 hub 创建的命令（zcode-agent-acp / 无扩展名 shim）和用户手工加的同类 provider。
     executables: ['zcode-acp-shim.cjs', 'zcode-acp-shim', 'zcode-agent-acp', 'zcode-agent'],
@@ -86,7 +88,7 @@ export function applyT3AcpProviders(models) {
         // 保留 T3 可能加进来的 config.customModels 等字段。
         const config = isRecord(existing.config) ? existing.config : {};
         if (
-          commandBasename(config.commandPath) !== commandBasename(spec.commandPath) ||
+          String(config.commandPath || '').trim() !== spec.commandPath ||
           JSON.stringify(config.commandArgs || []) !== JSON.stringify(spec.commandArgs)
         ) {
           instances[spec.instanceId] = {
