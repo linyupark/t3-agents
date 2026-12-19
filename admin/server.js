@@ -15,8 +15,9 @@ import {
 import { ANTHROPIC_PROXY_PATH, AnthropicProxy } from './lib/anthropic-proxy.js';
 import { biliHealth, biliStatus, biliVersion, ensureBiliConfig } from './lib/bili.js';
 import { applyModelConfig, normalizeModels, redactModels } from './lib/models.js';
+import { applyAntigravitySkillsConfig } from './lib/antigravity.js';
 import { applyT3ClaudeModels } from './lib/t3-models.js';
-import { applyT3AcpProviders } from './lib/t3-providers.js';
+import { applyT3AcpProviders, applyT3AntigravityProvider } from './lib/t3-providers.js';
 import * as multica from './lib/multica.js';
 import { ManagedProcess } from './lib/procs.js';
 import {
@@ -139,6 +140,27 @@ async function applyModels() {
     }
   } catch (err) {
     result.warnings.push(`写入 T3 的 ZCode / DeepSeek provider 失败: ${err.message}`);
+  }
+  // Antigravity CLI 走 T3 内置的 antigravity 驱动；PATH 上有 agy 时自动启用，
+  // 登录方式/API Key 由用户在 T3 的 Providers 设置里完成。
+  try {
+    const t3Antigravity = applyT3AntigravityProvider();
+    if (Array.isArray(t3Antigravity.warnings)) result.warnings.push(...t3Antigravity.warnings);
+    if (t3Antigravity.written) {
+      result.written.push(`${t3Antigravity.file} (${t3Antigravity.instances.join(', ')})`);
+    }
+  } catch (err) {
+    result.warnings.push(`写入 T3 的 Antigravity provider 失败: ${err.message}`);
+  }
+  // Antigravity 的全局技能发现清单：把共享技能目录 /root/.agents/skills 登记进去。
+  try {
+    const antigravitySkills = applyAntigravitySkillsConfig();
+    if (Array.isArray(antigravitySkills.warnings)) {
+      result.warnings.push(...antigravitySkills.warnings);
+    }
+    if (antigravitySkills.written) result.written.push(antigravitySkills.file);
+  } catch (err) {
+    result.warnings.push(`写入 Antigravity 共享技能配置失败: ${err.message}`);
   }
   for (const warning of result.warnings || []) adminLog(`[models] ${warning}`);
   return result;

@@ -199,6 +199,12 @@ function dshPatchFile() {
 
 const DSH_MCP_ROW_ID = 'agenthub-cdp-mcp';
 
+// Antigravity CLI 的全局 MCP 配置；T3 的 antigravity 驱动会把它链接进每个
+// provider profile，所以写全局文件即可同时覆盖 CLI 和 T3 会话。
+function antigravityMcpFile() {
+  return path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json');
+}
+
 function readJsonObject(file) {
   if (!fs.existsSync(file)) return {};
   const text = fs.readFileSync(file, 'utf8').trim();
@@ -411,6 +417,30 @@ function removeDsh(removed) {
   removed.push(displayPath(file));
 }
 
+function writeAntigravity(cdpUrl, bin, written) {
+  const file = antigravityMcpFile();
+  const doc = readJsonObject(file);
+  if (!doc.mcpServers || typeof doc.mcpServers !== 'object' || Array.isArray(doc.mcpServers)) {
+    doc.mcpServers = {};
+  }
+  doc.mcpServers[MCP_NAME] = {
+    ...mcpEntry(bin, cdpUrl),
+    env: {},
+  };
+  writeJson(file, doc, 0o600);
+  written.push(displayPath(file));
+}
+
+function removeAntigravity(removed) {
+  const file = antigravityMcpFile();
+  if (!fs.existsSync(file)) return;
+  const doc = readJsonObject(file);
+  if (!doc.mcpServers || typeof doc.mcpServers !== 'object' || !(MCP_NAME in doc.mcpServers)) return;
+  delete doc.mcpServers[MCP_NAME];
+  writeJson(file, doc, 0o600);
+  removed.push(displayPath(file));
+}
+
 function writeFileAtomicYaml(file, doc) {
   const tmp = `${file}.tmp-${process.pid}`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -419,7 +449,7 @@ function writeFileAtomicYaml(file, doc) {
 }
 
 export function configuredAgents() {
-  const result = { claude: false, codex: false, opencode: false, pi: false, zcode: false, dsh: false };
+  const result = { claude: false, codex: false, opencode: false, pi: false, zcode: false, dsh: false, antigravity: false };
 
   try {
     result.claude = Boolean(readJsonObject(claudeStateFile()).mcpServers?.[MCP_NAME]);
@@ -457,6 +487,12 @@ export function configuredAgents() {
 
   try {
     result.dsh = hasAgentHubMcpRow(readDshPatchEntries(dshPatchFile()));
+  } catch {
+    // 配置损坏时按未配置处理
+  }
+
+  try {
+    result.antigravity = Boolean(readJsonObject(antigravityMcpFile()).mcpServers?.[MCP_NAME]);
   } catch {
     // 配置损坏时按未配置处理
   }
@@ -514,6 +550,11 @@ export async function applyBrowserConfig(browser) {
     } catch (err) {
       warnings.push(`清理 DeepSeek (dsh) MCP 配置失败: ${err.message}`);
     }
+    try {
+      removeAntigravity(removed);
+    } catch (err) {
+      warnings.push(`清理 Antigravity MCP 配置失败: ${err.message}`);
+    }
     return { enabled, cdpUrl, written, removed, warnings };
   }
 
@@ -546,6 +587,11 @@ export async function applyBrowserConfig(browser) {
     writeDsh(cdpUrl, bin, written);
   } catch (err) {
     warnings.push(`写入 DeepSeek (dsh) MCP 配置失败: ${err.message}`);
+  }
+  try {
+    writeAntigravity(cdpUrl, bin, written);
+  } catch (err) {
+    warnings.push(`写入 Antigravity MCP 配置失败: ${err.message}`);
   }
 
   return { enabled, cdpUrl, written, removed, warnings };

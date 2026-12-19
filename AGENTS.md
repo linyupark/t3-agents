@@ -4,7 +4,7 @@
 
 ## 项目是什么
 
-T3 Code Agent Hub：在单个 Docker 容器里运行 T3 Code 控制面、多个 agent CLI（Claude Code / Codex / OpenCode / Pi / ZCode / DeepSeek dsh）和可选的 Multica runtime，并附带一个无构建步骤的 Hono 管理后台。
+T3 Code Agent Hub：在单个 Docker 容器里运行 T3 Code 控制面、多个 agent CLI（Claude Code / Codex / OpenCode / Pi / ZCode / DeepSeek dsh / Antigravity CLI）和可选的 Multica runtime，并附带一个无构建步骤的 Hono 管理后台。
 
 - 仓库：<https://github.com/linyupark/t3-agents>
 - 基础镜像：`node:24-bookworm-slim`
@@ -16,20 +16,21 @@ T3 Code Agent Hub：在单个 Docker 容器里运行 T3 Code 控制面、多个 
 
 | 路径 | 作用 |
 |---|---|
-| `Dockerfile` | 安装系统依赖、agent CLI、`chrome-devtools-mcp`、后台依赖；创建 `/etc/gitconfig` |
+| `Dockerfile` | 安装系统依赖、agent CLI（含 `tar` 和官方 Antigravity CLI）、`chrome-devtools-mcp`、后台依赖；创建 `/etc/gitconfig` |
 | `docker-compose.yml` | 单服务定义、持久化挂载、环境变量、`shm_size`；宿主机路径和端口通过 `${VAR}` 从 `.env` 读取 |
-| `entrypoint.sh` | 准备目录/权限/Claude 状态，source 加固脚本，然后 `exec node /opt/agent-hub/server.js` |
+| `entrypoint.sh` | 准备目录/权限/技能视图/Claude 状态，source 加固脚本，然后 `exec node /opt/agent-hub/server.js` |
 | `scripts/harden_t3.sh` | T3 启动前加固：写 managed policy（关遥测/更新、锁 agent 反馈与设备指令；浏览器默认不锁）、设 `DO_NOT_TRACK` 等环境变量、删匿名 ID；`T3_HARDENING=0` 可整体关闭 |
 | `init.sh` | 宿主机初始化：建目录、生成 `.env` 的 `ADMIN_TOKEN`、迁移旧 Claude 状态、修复 gitconfig 路径 |
 | `admin/server.js` | Hono 后台路由 + 子进程 supervisor（T3、Multica） |
 | `admin/lib/store.js` | 设置读写、原子写入、Basic Auth token |
 | `admin/lib/models.js` | 第三方模型配置生成/清理，返回需要注入的环境变量 |
 | `admin/lib/t3-models.js` | 把 Claude 的额外模型写进 T3 自己的 `providerInstances.claudeAgent.config.customModels`（T3 的 Claude 选择器只认这里） |
-| `admin/lib/t3-providers.js` | 分配 ZCode / dsh 时把 Local ACP provider 写进 T3 的 `providerInstances`（`agentHubZcode` / `agentHubDsh`）；ZCode 用 `scripts/zcode-acp-shim.cjs` + `scripts/zcode-model-patch.cjs` 接入自定义模型；用户手工加的同类 provider 不重复创建 |
+| `admin/lib/t3-providers.js` | 分配 ZCode / dsh 时把 Local ACP provider 写进 T3 的 `providerInstances`（`agentHubZcode` / `agentHubDsh`）；ZCode 用 `scripts/zcode-acp-shim.cjs` + `scripts/zcode-model-patch.cjs` 接入自定义模型；用户手工加的同类 provider 不重复创建。另自动启用 T3 内置的 `antigravity` provider（`applyT3AntigravityProvider()`，仅在 PATH 有 `agy`/`antigravity` 且不存在任何 `driver: "antigravity"` 实例时创建默认实例，已有实例不动） |
 | `admin/lib/anthropic-proxy.js` | 挂在管理后台同端口 `/anthropic-proxy` 的 Anthropic 转发：去掉 Claude Code 的 `x-anthropic-billing-header` 块，再转发到真实上游 |
+| `admin/lib/antigravity.js` | 同步 Antigravity 共享技能 manifest：`~/.gemini/config/skills.json` 的 `entries` 补进 `/root/.agents/skills`（保留已有条目/`inherits`，只补进缺失的共享目录项；坏 JSON 只告警不改写） |
 | `admin/lib/bili.js` | billion-context（bili）压缩代理：配置文件写入（`~/.config/billion-context/billion-context.json`）、health 探测、`/bili/` 前缀 URL 与直连 URL 的互转 |
-| `admin/lib/browser.js` | CDP 探测、`chrome-devtools-mcp` 管理、四个 agent 的 MCP 配置写入/清理、T3 浏览器状态 |
-| `admin/lib/agents.js` | Agent/工具版本查询与 npm 更新 |
+| `admin/lib/browser.js` | CDP 探测、`chrome-devtools-mcp` 管理、各 agent 的 MCP 配置写入/清理、T3 浏览器状态 |
+| `admin/lib/agents.js` | Agent/工具版本查询与更新：npm 包走 `/opt/agents`；Antigravity CLI 走官方 release manifest（下载 + sha512 校验 + 版本校验后原子替换 `/root/.local/bin/agy`） |
 | `admin/lib/multica.js` | Multica CLI 封装（config/login/daemon） |
 | `admin/lib/procs.js` | 子进程管理、进程组终止、环形日志 |
 | `admin/lib/t3.js` | `t3 pair` 解析 |
@@ -45,6 +46,7 @@ T3 Code Agent Hub：在单个 Docker 容器里运行 T3 Code 控制面、多个 
 - `CONFIG_DIR/zcode/v2/provider_config.json`：ZCode 的 provider 规则；hub 写入 `zai-api` 的 Anthropic `baseUrl`，原文件备份到 `~/.zcode-agent/zcode-provider-config.backup.json`
 - `CONFIG_DIR/zcode-agent/`：zcode-agent 凭据（`credentials.json`，0600）、模型目录（`agenthub-models.json`：真实模型 id/视觉/思考等级）、provider 配置备份、会话与缓存
 - `CONFIG_DIR/dsh/`：DeepSeek Harness 的 `$DSH_HOME`（acp profile、cordis.patch.yml、凭据；`models.js`/`browser.js` 只写 `profiles/acp/cordis.patch.yml`，key 走环境变量不落盘）
+- `CONFIG_DIR/gemini/`：Antigravity CLI / ACP 配置（`~/.gemini`）；`config/skills` 存专有技能，`config/mcp_config.json` 存全局 MCP，`config/skills.json` 存共享技能 manifest（后台维护），`antigravity-cli/settings.json` 是独立 CLI 设置；T3 的 antigravity 驱动会链接这里的 MCP/skills 到自己的 profile
 - `CONFIG_DIR/git/gitconfig`：git 全局配置（`GIT_CONFIG_GLOBAL`）
 - `CONFIG_DIR/logs/{t3,multica,admin}.log`
 - `WORKSPACE_DIR/`：agent 工作区，`/workspace` 挂载点
@@ -57,6 +59,8 @@ T3 Code Agent Hub：在单个 Docker 容器里运行 T3 Code 控制面、多个 
    - `applyModelConfig()` 写入各 agent 模型配置，并把 Codex key 放进 `AGENT_HUB_CODEX_KEY`；
    - `applyT3ClaudeModels()` 把 Claude 的额外模型写进 T3 的 `providerInstances.claudeAgent.config.customModels`；
    - `applyT3AcpProviders()` 按分配写入/迁移 ZCode（`agentHubZcode`，shim）和 dsh（`agentHubDsh`）的 Local ACP provider；
+   - `applyT3AntigravityProvider()` 在 PATH 有 `agy`/`antigravity` 且 T3 设置里没有 `driver: "antigravity"` 实例时写入默认实例 `antigravity`（`authMethod: oauth-personal`）；
+   - `applyAntigravitySkillsConfig()` 把共享技能目录登记到 `~/.gemini/config/skills.json`；
    - `applyBrowserConfig()` 异步写入/清理 `agenthub-cdp` MCP；
    - 启动 Hono，监听 `ADMIN_BIND:ADMIN_PORT`；
    - `ManagedProcess` 用 `t3 serve --host $T3_BIND --port $T3_PORT` 拉起 T3，按配置恢复 Multica。
@@ -92,6 +96,7 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
   - Pi：`~/.pi/agent/mcp.json` 的 `mcpServers.agenthub-cdp`
   - ZCode：`~/.zcode/cli/config.json` 的 `mcp.servers.agenthub-cdp`（zcode-agent run/task 默认继承这里的 MCP；ACP 会话的 MCP 由 T3 经协议传入）
   - DeepSeek (dsh)：`~/.dsh/profiles/acp/cordis.patch.yml` 的 `dsh-mcp-client` insert 行（`serverName: agenthub-cdp`、`transport: stdio`、`failOnStartupError: false`）；与 `models.js` 写的 `llm-pi-ai` patch 行同文件共存，各自只清自己的行
+  - Antigravity：`~/.gemini/config/mcp_config.json` 的 `mcpServers.agenthub-cdp`（`{command,args,env:{}}`）；保留其他条目，取消时只删自己的键；T3 会话会把这个文件链接进 provider profile
 - 清理时只删 `agenthub-cdp`，绝不能动用户已有的其他 MCP 条目。dsh 补丁里按固定 id（MCP 是 `agenthub-cdp-mcp`，模型是 `llm-pi-ai` patch 条目里的 `providers.agenthub`）识别 hub 写的行；**不能按对象引用过滤**（parse 两次的对象不同），也不能删整个文件（用户自定义行会丢）。`models.js` 的旧行清理只认 `agenthub-hub-models` / `agenthub-key-env` 两个 id，不能用 `agenthub-` 前缀，否则会误删 MCP 行。
 - `chrome-devtools-mcp` 镜像内装在 `/usr/local`；后台更新会装进持久卷 `/opt/agents`，并优先使用卷里的版本。
 - **T3 自带预览浏览器不能接外部 CDP**：它固定启动自己下载的 headless Chrome，用 `--remote-debugging-pipe` 控制。T3 内 agent 用 `preview_*` 工具；外部 CDP 是另一套给 agent 用的工具。
@@ -111,6 +116,7 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
 - **回退**：补丁检查 `lib/models.js` 的导出结构；zcode-agent 升级后结构变化时 `apply()` 返回 false，shim 退回按 `zcodeModel` 映射到 GLM 官方 id 的旧模式；`ZCODE_NATIVE_MODELS=0` 可强制回退。**不要删掉 shim / patch 或把 provider 改回 `zcode-agent-acp`**，否则 T3 会显示内置三个 GLM id，选中后台模型时被 zcode-agent 拒绝。
 - **T3 接入**：分配时 `admin/lib/t3-providers.js` 自动写 Local ACP provider（instance id `agentHubZcode`，命令 `/root/.local/bin/zcode-acp-shim.cjs`，由 `entrypoint.sh` 生成的 wrapper，避免只读挂载丢执行位导致 T3 报 “Local ACP executable is not available”）；旧版 hub 写的 `zcode-agent-acp` 会原地迁移，用户手工加的同类 provider 不重复创建。T3 没有 ZCode 内置驱动，ACP 是唯一接入路径。
 - **DeepSeek (dsh) 官方 API 与第三方网关是两条路**：官方 API 用 `DEEPSEEK_API_KEY`（api-key provider 默认读取），模型列表自动从 DeepSeek API 拉取；第三方网关走 `llm-pi-ai` 的 provider route，写在 `~/.dsh/profiles/acp/cordis.patch.yml`（`$DSH_HOME` 下）。**必须 patch 已有的 `id: llm-pi-ai` 条目，不能 insert 一个新的 `@deepseek-ai/dsh-llm-pi-ai` 插件实例**：acp profile 已经加载过该插件，重复实例会报 `configurable provider "amazon-bedrock" is already declared`，agenthub 的模型也不会注册。`config` 是整体替换而非深合并，`writeDshPatch()` 会把用户在同一文件里对 `llm-pi-ai` 写的普通对象配置合并进来；遇到 `!!js` 表达式则跳过并警告，不覆盖。同时把 `acp` 和 `agent-default-model` 的 `provider`/`model` 指到 agenthub 的 `defaultModel`（这两个条目的用户配置也会合并），否则新会话默认落到没有 key 的 `deepseek-official`。hub 写 `apiKeyEnv: AGENT_HUB_DSH_KEY`（key 经 supervisor 的 process.env 注入、不落盘，和 Codex 同模式），env key 变化会触发 T3 重启（`server.js` 与 Codex 一起处理）；取消分配只删 hub 的 patch 行。思考等级写模型的 `reasoningEfforts`（level→API 值映射），dsh 的默认等级是 `off/low/high/max`。dsh 对第三方网关默认不信任 developer 角色（pi-ai 兼容开关），网关报错时优先在 route 的 `compat` 加 `supportsDeveloperRole: false` 和 `maxTokensField: max_tokens`——hub 不代写，留给用户。T3 通过 Local ACP provider 接入（`admin/lib/t3-providers.js` 自动写 instance id `agentHubDsh`，命令 `/root/.local/bin/dsh --profile acp`，即 `entrypoint.sh` 生成的 wrapper，转调 `scripts/dsh-acp-shim.cjs` 把 ACP initialize 写死的 `0.0.1` 改成已安装包的真实版本，如 `0.3.0-rc.1`）；T3 源码对 dsh 的 ACP probe 有专门的历史隔离处理（`isolateDeepSeekProbeHistory`），按命令 basename 判断，必须叫 `dsh` 且带 `--profile acp`。
+- **Antigravity CLI (agy) 走 T3 内置 `antigravity` 驱动，不参与后台第三方模型分配**：T3 Code 0.1.16 内置该驱动（默认禁用），`t3-providers.js` 只在 PATH 有 `agy` 且设置里没有任何 `driver: "antigravity"` 实例时创建默认实例；已有实例（用户改过登录方式/`binaryPath`/多账号）绝不覆盖，id `antigravity` 被其他 driver 占用时只告警。驱动只支持 T3 自己的登录方式（`oauth-personal` / `oauth-business` / `gemini-api-key` / `agent-platform`），**不支持自定义 baseUrl、`modelProvider: "gemini"` 或 `customModelsConfig`**，并且启动 `agy acp --gemini-dir <profile> --app-data-dir antigravity-acp` 时会剥离环境里的 `GEMINI_API_KEY` / `GOOGLE_*` 再按实例登录方式注入；模型和思考等级来自账号/端点，由 `session/new` 返回。独立 CLI 的设置文件 `~/.gemini/antigravity-cli/settings.json` 随 `CONFIG_DIR/gemini` 持久化，但 T3 会话不会复制它，也不要在后台模型配置里给 agy 写第三方模型。Antigravity 的遥测由账号设置控制，T3 的 `agy acp` 启动参数不含 `--disable-telemetry`。T3 要求 Antigravity CLI ≥ 1.5.1。
 - **默认模型、快速模型和额外模型都要写进模型列表**：配置里的 `models[]` 是完整列表（`normalizeModels` 会把 `defaultModel` / `fastModel` 自动补进去）。OpenCode 用 `providers.agenthub.models` + 顶层 `model` / `small_model`，Pi 用 `models[]`，Codex 用 `model_catalog_json`。只写 `defaultModel` 会让快速模型和额外模型在 T3 里根本不出现。
 - **视觉能力按模型声明**：勾选“视觉”时写 OpenCode `capabilities.input = ["text","image"]`、Pi `input = ["text","image"]`、Codex `input_modalities = ["text","image"]`。不勾选就不写，按纯文本处理；不要假设 agent 会自己探测网关模型的图片能力。Claude Code 没有对应配置项。
 - **思考等级按模型声明**：每个模型条目可以填写 `efforts[]`（后台 UI 里是逗号分隔的“思考等级”），不同模型可以完全不同。勾选“推理”但没有填等级时，各 agent 使用自己的默认能力；填写后按 agent 白名单过滤，未识别的等级会忽略并给出警告。
@@ -133,6 +139,7 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
 ### 6. Docker / 持久化
 
 - 命名卷 `agent_npm`、`agent_local` 只在**首次创建**时从镜像初始化。给镜像新增 npm 包后，老卷不会自动出现；要么放到镜像内的 `/usr/local`，要么在后台提供安装按钮，并在 README 说明。
+- Antigravity CLI 基础版本由 `ARG INSTALL_ANTIGRAVITY` 经官方 `install.sh` 装到镜像 `/usr/local/bin/agy`（不放进 `agent_npm`）；后台更新下载官方 release manifest 的 tarball，校验 sha512 和 `--version` 后原子替换 `/root/.local/bin/agy`（`agent_local` 卷，在 PATH 中优先于镜像版本）。compose 用 `AGY_CLI_DISABLE_AUTO_UPDATE=true` 关闭 CLI 自更新；Dockerfile 需要 `tar`。
 - Docker 命名统一为：镜像 `agent-hub/t3-agents`，Compose 服务/容器 `t3code`，命名卷 `agent_npm` / `agent_local`。不要重命名命名卷，改名会让容器挂到全新的空卷，已有安装数据会“消失”。
 - 修改安装开关、想从镜像重新灌包：`docker compose down -v`（只删这两个命名卷，不影响 bind mount）。
 - Compose 需要 ≥ 2.24（`env_file` 的 `required: false`）。
@@ -184,11 +191,13 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
 | OpenCode 专有 | `CONFIG_DIR/opencode/skills` | `/root/.config/opencode/skills` | OpenCode |
 | Pi 专有 | `CONFIG_DIR/pi/agent/skills` | `/root/.pi/agent/skills` | Pi |
 | ZCode 专有 | `CONFIG_DIR/zcode/skills` | `/root/.zcode-local-skills` → 符号链接进 `/root/.zcode/skills`（tmpfs） | ZCode |
+| Antigravity 专有 | `CONFIG_DIR/gemini/config/skills` | `/root/.gemini/config/skills` | Antigravity |
 
 - Codex / OpenCode / Pi 原生同时读取 `~/.agents/skills` 和自己的用户技能目录，不需要额外同步。
 - DeepSeek (dsh) 原生读取 `~/.agents/skills`（user root，`skill-filesystem` 的 `resolveAgentsHome`）和项目的 `.agents/skills`，共享技能自动生效，不需要同步逻辑。
 - Claude 只认 `~/.claude/skills`，所以 compose 把该路径挂成 **tmpfs**，`entrypoint.sh` 里的 `sync_claude_skills()` 把专有技能（优先）和共享技能用符号链接放进去；Claude 官方支持技能目录中的符号链接。
 - ZCode（zcode-agent）读 `~/.zcode/skills`（同样 tmpfs），`entrypoint.sh` 的 `sync_zcode_skills()` 把专有技能（优先）和共享技能用符号链接并入。它的隔离运行会**跟随链接复制**技能内容，链接是安全的。
+- Antigravity 原生读取 `~/.gemini/config/skills`（专有）、`~/.gemini/antigravity-cli/skills` 和 `~/.gemini/config/skills.json` 中登记的目录；`admin/lib/antigravity.js` 的 `applyAntigravitySkillsConfig()` 在启动/保存模型配置时把共享 `/root/.agents/skills` 以绝对路径补进 `entries`（保留用户已有 `entries` 和 `inherits`，文件损坏只告警不覆盖）。T3 的 antigravity 驱动会链接这份 manifest 和 `config/skills`、`antigravity-cli/skills` 到自己的 profile，所以共享/专有技能都会生效；改完需新开会话（必要时重启 T3 触发重新链接）。
 - 不要用文件级/嵌套 bind mount 把共享目录直接挂到 `/root/.claude/skills`：那会遮住 `CONFIG_DIR/claude/skills`，并且无法同时表达两层。也不要再让 `init.sh` 把专有技能复制进共享目录。
 - `sync_claude_skills()` 每 30 秒跑一次，新增/删除会同步；但 agent 只在进程/会话启动时扫描技能，必须新开会话（Pi 可 `/reload`）才能看到。
 
@@ -210,17 +219,16 @@ Claude Code 写 `.claude.json` 的方式是“临时文件 + rename”。如果�
 
 ### 新增一个 agent CLI
 
-1. `Dockerfile`：加 `ARG INSTALL_<NAME>` 和安装命令。
-2. `admin/lib/agents.js`：加入 `AGENTS` 表（`key/name/pkg/bin/npm`）。
-3. `admin/lib/models.js`：如果支持第三方模型，增加配置生成/清理逻辑。
+1. `Dockerfile`：加 `ARG INSTALL_<NAME>` 和安装命令（非 npm 的 CLI 装到 `/usr/local/bin`，避免被 `agent_npm` 卷遮住）。
+2. `admin/lib/agents.js`：加入 `AGENTS` 表（`key/name/pkg/bin/npm`）；非 npm CLI 设 `pkg: null, npm: false`，补版本解析和更新逻辑（参考 Antigravity 的 `release: 'antigravity'`，走 manifest 下载 + sha512 + 版本校验 + 原子替换）；`canUpdate` 需覆盖它。
+3. `admin/lib/models.js`：如果支持第三方模型，增加配置生成/清理逻辑（T3 内置驱动不支持的能力不要硬接）。
 4. `admin/lib/browser.js`：如果支持 MCP，增加 `writeX/removeX/configuredAgents` 分支。
-5. `docker-compose.yml`：需要持久化的配置目录加挂载，路径用 `${CONFIG_DIR:-./config}/<name>:/root/...`。
-6. `init.sh`：在 `CONFIG_DIR` 下建对应目录并设置权限。
-7. 更新 `README.md`、本文件和后台 UI 的说明。
-8. 在 `CHANGELOG.md` 追加一条记录。
-9. 上下文压缩（billion-context / bili）：端点改写只走 `admin/lib/models.js` 与
-   `admin/lib/bili.js`，不要在单个 agent 的写入点单独拼 `/bili/` 前缀；bili 面板
-   无鉴权，`bili.host` 默认保持 `127.0.0.1`。
+5. `admin/lib/t3-providers.js` / `server.js`：需要接 T3 时增加 provider 实例写入/清理（Local ACP 或内置驱动），并在 `applyModels()` 调用；内置驱动要先判断已有实例，不能覆盖用户配置。
+6. `docker-compose.yml`：需要持久化的配置目录加挂载，路径用 `${CONFIG_DIR:-./config}/<name>:/root/...`；必须时加环境变量/构建参数。
+7. `init.sh` 和 `entrypoint.sh`：在 `CONFIG_DIR` 下建对应目录并设置权限；有技能目录的同步建好/做链接。
+8. 更新 `README.md`、本文件、后台 UI 的说明（模型分配 label、浏览器 MCP、Agent/工具提示等）和 `admin/public/index.html`。
+9. 在 `CHANGELOG.md` 追加一条记录。
+10. 上下文压缩（billion-context / bili）：端点改写只走 `admin/lib/models.js` 与 `admin/lib/bili.js`，不要在单个 agent 的写入点单独拼 `/bili/` 前缀；bili 面板无鉴权，`bili.host` 默认保持 `127.0.0.1`。
 
 ### 新增后台 API
 

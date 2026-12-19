@@ -7,7 +7,8 @@ echo "=== T3 Code Agent Hub 启动 ==="
 mkdir -p \
   /root/.codex /root/.claude /root/.config/opencode /root/.pi/agent \
   /root/.zcode/cli /root/.zcode/v2 /root/.zcode-agent \
-  /root/.gemini /root/.t3 /root/.multica /root/.agent-hub \
+  /root/.gemini /root/.gemini/config/skills /root/.gemini/antigravity-cli/skills \
+  /root/.t3 /root/.multica /root/.agent-hub \
   /root/.dsh /root/.local/bin /var/log/agent-hub \
   /root/.agents /workspace/.agents/skills \
   /workspace/.tmp /workspace/.tmp/var-tmp \

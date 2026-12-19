@@ -3,6 +3,58 @@
 按时间倒序记录本项目的改动、部署方式和踩过的坑。改完代码请在这里追加一条，
 并同步更新 `README.md` / `AGENTS.md`，避免后续 agent 从旧文档得出错误结论。
 
+## 2026-12-19
+
+### 新增 Antigravity CLI（agy）支持
+
+- **背景**：T3 Code 0.1.16 内置 `antigravity` 驱动，但该驱动默认不启用，且 Antigravity CLI
+  不是 npm 包（官方通过 release manifest 分发扁平二进制），原有四个模块化接入点
+  （`agents.js` / `models.js` / `browser.js` / `t3-providers.js`）都没有覆盖它。
+- **安装与更新**：
+  - `Dockerfile` 新增 `ARG INSTALL_ANTIGRAVITY=true`（默认开启）和 `tar` 依赖，用官方
+    `install.sh`（隔离到临时 `HOME`，不污染 `/root` 的 shell 配置）安装到
+    `/usr/local/bin/agy`，避免被已有 `agent_npm` 卷遮住。
+  - `admin/lib/agents.js` 在 `AGENTS` 表加入 `antigravity`，最新版本从官方 manifest
+    （`linux_amd64` / `linux_arm64` / `*_musl`）读取，已安装版本取 `/root/.local/bin/agy`
+    或 PATH 上的 `agy --version`（兼容 `v` / `agy_acp_server_` 前缀）。
+  - 后台更新按钮下载 manifest 指定的 tarball，流式计算并校验 sha512，只解压
+    `antigravity` 可执行文件，暂存到 `/root/.local/bin/.agy.*.tmp` 并校验 `--version`
+    等于 manifest 版本后原子 rename 成 `/root/.local/bin/agy`（`agent_local` 持久卷，
+    PATH 中优先于镜像版本）。
+  - compose 增加 build arg 和 `AGY_CLI_DISABLE_AUTO_UPDATE=true`，关闭 CLI 后台自更新；
+    升级统一走后台“Agent / 工具”按钮。
+- **T3 接入**：`admin/lib/t3-providers.js` 新增 `applyT3AntigravityProvider()`，在 PATH
+  上存在可执行 `agy`/`antigravity` 且 T3 设置里没有任何 `driver: "antigravity"` 实例时，
+  向 `providerInstances` 写入默认实例 `antigravity`（`enabled: true`、
+  `config.authMethod: "oauth-personal"`）；已有实例（用户改过登录方式/`binaryPath`/状态）
+  不覆盖，id 被其他 driver 占用时仅告警。`admin/server.js` 的 `applyModels()` 在启动和
+  保存模型配置时调用。登录方式、API Key、模型列表都在 T3 的 Providers 设置里管理，
+  **不走后台第三方模型分配**：T3 的驱动不支持自定义 baseUrl / `modelProvider: "gemini"` /
+  `customModelsConfig`，启动 `agy acp` 时会剥离 `GEMINI_API_KEY` / `GOOGLE_*` 再按实例
+  登录方式注入。
+- **MCP / 技能 / 持久化**：
+  - `admin/lib/browser.js` 写入 `~/.gemini/config/mcp_config.json` 的
+    `mcpServers.agenthub-cdp`（保留其他服务器），关闭 CDP 时只删自己的键；T3 的
+    antigravity 驱动会把该文件链接进每个 provider profile。
+  - 新增 `admin/lib/antigravity.js`：把共享技能目录 `~/.agents/skills` 登记到
+    `~/.gemini/config/skills.json` 的 `entries`（保留已有条目/`inherits`/其他字段，坏 JSON
+    只告警不覆盖）；专有技能仍放 `~/.gemini/config/skills`。同样由 `applyModels()` 调用。
+  - `init.sh` / `entrypoint.sh` 创建 `~/.gemini/config/skills` 与
+    `~/.gemini/antigravity-cli/skills`；`CONFIG_DIR/gemini` 继续持久化整个 `~/.gemini`。
+- **后台与文档**：Agent/工具提示、模型说明、浏览器 MCP 说明和 `browserSummary` 已补充
+  Antigravity；README / AGENTS 更新了架构、模型约定、技能/挂载/缓存表和新增 agent 的清单。
+- **验证**：
+  - `node --check`（`admin/server.js`、`admin/lib/*.js`）、`bash -n entrypoint.sh init.sh`、
+    `docker-compose.yml` YAML 校验、`index.html` 内联脚本语法校验通过。
+  - 临时 `HOME` 单元测试通过：技能 manifest 首次写入/幂等/保留字段/坏 JSON 告警，
+    T3 provider 自动创建/幂等/不覆盖已有 antigravity 实例/id 冲突告警/坏 JSON 告警，
+    浏览器 MCP 写入与清理（保留其他条目）。
+  - 本地 HTTP 模拟 release 服务测试通过：`listAgents()` 版本读取、更新成功替换并清理
+    临时文件、sha512 不匹配拒绝且保留旧二进制、manifest 与二进制版本不一致拒绝、
+    manifest 失败返回错误；同时用真实官方 manifest 验证了 `linux_amd64.json` 格式可解析。
+  - 用本地 `agy 1.6.1` 验证 `agy mcp list` 能读出后台生成的 `agenthub-cdp` 配置。
+  - 未在本次环境中重新构建 Docker 镜像或跑完整的 T3 登录/会话流程。
+
 ## 2026-12-16
 
 ### 修复 bili 子进程卡死后 supervisor 无法再拉起（以及 bili 开启后无法对话的排查）

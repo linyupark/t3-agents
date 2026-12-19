@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { readJson, writeJson } from './store.js';
 import { t3SettingsFile } from './t3-models.js';
 
@@ -138,5 +139,72 @@ export function applyT3AcpProviders(models) {
 
   doc.providerInstances = instances;
   writeJson(file, doc, 0o600);
+  return { written: true, file, instances: created, warnings };
+}
+
+// T3 0.1.16 自带 Antigravity 内置驱动（driver: "antigravity"），但它默认是禁用
+// 驱动，必须先有一个 enabled 的 providerInstance 才会出现在 Providers 里。
+// 只要 PATH 上有可执行的 agy / antigravity，就在没有任何 antigravity 实例时
+// 创建一个默认实例；已有的实例（用户登录方式、binaryPath、禁用状态、多账号）
+// 一律不动，避免覆盖用户在 T3 里的配置。
+const ANTIGRAVITY_DRIVER = 'antigravity';
+const ANTIGRAVITY_INSTANCE_ID = 'antigravity';
+
+function hasExecutableOnPath(names) {
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    for (const name of names) {
+      try {
+        fs.accessSync(path.join(dir, name), fs.constants.X_OK);
+        return true;
+      } catch {
+        // 继续找
+      }
+    }
+  }
+  return false;
+}
+
+export function applyT3AntigravityProvider() {
+  const file = t3SettingsFile();
+  const warnings = [];
+  const created = [];
+
+  if (!hasExecutableOnPath(['agy', 'antigravity'])) {
+    return { written: false, file, instances: created, warnings };
+  }
+
+  const fileExists = fs.existsSync(file);
+  let doc = readJson(file, null);
+  if (!isRecord(doc)) {
+    if (fileExists) {
+      warnings.push(`无法解析 T3 设置文件 ${file}，Antigravity provider 不会自动创建。`);
+      return { written: false, file, instances: created, warnings };
+    }
+    doc = {};
+  }
+
+  const instances = isRecord(doc.providerInstances) ? doc.providerInstances : {};
+  if (Object.values(instances).some((instance) => instance?.driver === ANTIGRAVITY_DRIVER)) {
+    return { written: false, file, instances: created, warnings };
+  }
+  if (instances[ANTIGRAVITY_INSTANCE_ID] !== undefined) {
+    warnings.push(
+      `T3 设置里的 provider id "${ANTIGRAVITY_INSTANCE_ID}" 已被占用，无法自动启用 Antigravity 内置 provider；请在 T3 设置里手动添加。`,
+    );
+    return { written: false, file, instances: created, warnings };
+  }
+
+  instances[ANTIGRAVITY_INSTANCE_ID] = {
+    driver: ANTIGRAVITY_DRIVER,
+    displayName: 'Antigravity',
+    enabled: true,
+    config: {
+      authMethod: 'oauth-personal',
+    },
+  };
+  doc.providerInstances = instances;
+  writeJson(file, doc, 0o600);
+  created.push(ANTIGRAVITY_INSTANCE_ID);
   return { written: true, file, instances: created, warnings };
 }

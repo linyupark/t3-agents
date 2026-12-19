@@ -7,7 +7,7 @@ FROM node:24-bookworm-slim
 # Chrome 运行库 + 字体：T3 内置 headless Chrome 预览所需（对应 t3 browser setup）
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git ripgrep curl ca-certificates libatomic1 openssh-client jq procps \
-    gzip xz-utils unzip \
+    gzip tar xz-utils unzip \
     libnss3 libglib2.0-0 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 \
     libdbus-1-3 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 \
     libxfixes3 libxrandr2 libxkbcommon0 libgbm1 libasound2 libexpat1 \
@@ -25,6 +25,7 @@ ARG INSTALL_OPENCODE=true
 ARG INSTALL_PI=true
 ARG INSTALL_ZCODE=true
 ARG INSTALL_DSH=true
+ARG INSTALL_ANTIGRAVITY=true
 ARG INSTALL_MULTICA=true
 ARG INSTALL_CDP_MCP=true
 ARG INSTALL_BILI=true
@@ -55,6 +56,16 @@ RUN if [ "$INSTALL_ZCODE" = "true" ]; then npm install -g --prefix /opt/agents -
 # DeepSeek Harness（dsh）：DeepSeek 官方 agent harness，`dsh --profile acp` 暴露
 # ACP 接口；要求 Node >= 24.9（镜像 node:24 满足）。
 RUN if [ "$INSTALL_DSH" = "true" ]; then npm install -g --prefix /opt/agents --no-fund --no-audit @deepseek-ai/dsh; fi
+
+# Antigravity CLI（agy）：Google 官方 agent CLI（非 npm 包），T3 0.1.16 有内置
+# antigravity 驱动。装到镜像的 /usr/local/bin，避免被已有 agent_npm 卷遮住；
+# 后台更新会装到持久卷 /root/.local/bin/agy（PATH 中优先）。
+RUN if [ "$INSTALL_ANTIGRAVITY" = "true" ]; then \
+      curl -fsSL https://antigravity.google/cli/install.sh -o /tmp/agy-install.sh \
+      && mkdir -p /tmp/agy-home \
+      && HOME=/tmp/agy-home bash /tmp/agy-install.sh -d /tmp/agy-install \
+      && install -m 755 /tmp/agy-install/agy /usr/local/bin/agy \
+      && rm -rf /tmp/agy-install.sh /tmp/agy-install /tmp/agy-home; fi
 
 # billion-context（bili）：上下文压缩代理。supervisor 托管 `bili start` 常驻进程，
 # 后台按设置把各 agent 的模型端点改写成 /bili/ 前缀 URL 走压缩。

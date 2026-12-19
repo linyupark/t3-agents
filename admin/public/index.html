@@ -152,7 +152,7 @@
 
   <section class="card">
     <h2>Agent / 工具</h2>
-    <p class="hint">npm 全局包持久化在 /opt/agents 卷中，容器重建不会重装；Chrome DevTools MCP 也在这里升级。</p>
+    <p class="hint">npm 全局包持久化在 /opt/agents 卷中，容器重建不会重装；Chrome DevTools MCP 也在这里升级。Antigravity CLI（agy）从官方 release 下载，更新后装到持久卷 /root/.local/bin/agy。</p>
     <div class="row end" style="margin-bottom:6px">
       <button id="agentsRefresh">刷新版本</button>
     </div>
@@ -173,6 +173,7 @@
       Codex 需要 OpenAI Responses；OpenCode / Pi 两种都支持。
       ZCode 通过 Anthropic Messages 调用上游，后台模型 id 会原样注册成 ZCode 的自定义模型（DeepSeek / MiMo / GLM 均可）；
       ZCode 每个请求都带工具 schema，模型必须支持 tool calls。DeepSeek (dsh) 的模型 id 也保持后台填写的原样。
+      Antigravity CLI（agy）不在此处分配第三方模型：它通过 T3 内置的 Antigravity provider 设置登录方式（Google 账号 / Gemini API Key / Vertex AI），模型列表来自对应账号或端点。
       保存后会自动写入各 agent 的配置文件。默认、快速和“更多模型”都会写进 OpenCode / Pi / Codex / Claude 的模型列表；
       勾选“视觉”表示该模型接受图片输入；勾选“推理”表示该模型支持思考等级。
       “思考等级”按模型填写，逗号分隔，例如 <code>low,medium,high</code>；留空表示不给这个模型配置等级。
@@ -197,7 +198,7 @@
   <section class="card wide">
     <h2>浏览器 / CDP</h2>
     <p class="hint">
-      给 Claude Code / Codex / OpenCode / Pi 统一写入 chrome-devtools MCP，连接现有的 Chrome CDP。
+      给 Claude Code / Codex / OpenCode / Pi / ZCode / DeepSeek (dsh) / Antigravity 统一写入 chrome-devtools MCP，连接现有的 Chrome CDP。
       保存后新会话生效；T3 自带的预览浏览器使用内置 Chrome，不能改接外部 CDP。
     </p>
     <div class="grid2">
@@ -798,7 +799,7 @@ function browserSummary(state) {
   const probe = state.probe || {};
   const mcp = state.mcp || {};
   const t3 = state.t3Browser || {};
-  const names = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', pi: 'Pi', zcode: 'ZCode', dsh: 'DeepSeek' };
+  const names = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', pi: 'Pi', zcode: 'ZCode', dsh: 'DeepSeek', antigravity: 'Antigravity' };
   const configured = Object.entries(state.agents || {})
     .filter(([, value]) => value)
     .map(([key]) => names[key] || key);
